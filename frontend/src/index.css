@@ -1,0 +1,12 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background-color: #fbf9f6;
+}
+
+/* Design system: zero drop shadows, hairline borders only (fresh_food_replenishment_design_system.md). */
+* {
+  box-shadow: none !important;
+}

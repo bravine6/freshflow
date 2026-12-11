@@ -1,0 +1,41 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Env / secrets — never commit credentials
+.env
+*.pem
+*.key
+
+# Real/bulk source data is never committed to version control.
+# It may also be third-party licensed content (CC BY 4.0) and/or large binary data —
+# neither belongs in git. Only manifests (hashes, row counts, revisions) are tracked.
+data/raw/
+data/processed/
+data/cache/
+*.parquet
+
+# OS/editor
+.DS_Store
+*.swp
+*.swo
+
+# Local Postgres artefacts
+*.sql.gz
+pgdata/
+
+# PyTorch Lightning run logs/checkpoints from ml/tests smoke runs — reproducible
+# build output, not source; re-created by every `pytest ml/tests/` run.
+lightning_logs/
+*.ckpt
