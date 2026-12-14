@@ -26,6 +26,24 @@ cd frontend && npm install && cd ..
 cd frontend && npm run dev                                              # terminal 2
 ```
 
+### Windows (PowerShell)
+
+The bash script doesn't run in PowerShell; use the equivalent SQL file, and
+the venv's `Scripts\` folder instead of `bin/`:
+
+```powershell
+& "C:\Program Files\PostgreSQL\16\bin\psql.exe" -U postgres -v owner_pw=CHOOSE_ONE -v app_pw=CHOOSE_ANOTHER -f scripts\bootstrap_db.sql
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+Copy-Item .env.example .env   # put the two passwords you chose into it
+.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head
+.venv\Scripts\python.exe scripts\seed_dev_identity.py
+cd frontend; npm install; cd ..
+
+.venv\Scripts\uvicorn.exe app.main:app --reload --app-dir backend --port 8000  # terminal 1
+cd frontend; npm run dev                                                       # terminal 2
+```
+
 Full instructions, every command (ingestion, training, each test suite),
 and the complete list of known gaps are in
 **[`docs/OPERATING_INSTRUCTIONS.md`](docs/OPERATING_INSTRUCTIONS.md)**.
