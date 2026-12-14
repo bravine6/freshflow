@@ -28,6 +28,9 @@ cd frontend && npm run dev                                              # termin
 
 ### Windows (PowerShell)
 
+Use **Python 3.13 exactly**: newer versions (3.14, 3.15) have no Windows build of `ray`, a
+dependency of NHITS, so the install fails. Check with `.venv\Scripts\python.exe --version`.
+
 The bash script doesn't run in PowerShell; use the equivalent SQL file, and
 the venv's `Scripts\` folder instead of `bin/`:
 
