@@ -137,6 +137,25 @@ def attempt_retrieve_bulk_file(db: Session, source_file: SourceFile, settings: S
     return source_file
 
 
+def record_failed_bulk_batch(db: Session, organisation_id: uuid.UUID, source_file: SourceFile, reason: str) -> ImportBatch:
+    """Persist a `failed` import_batch after a bulk run raised and was rolled back, so the
+    failure is visible in the interface (import history) instead of only in a terminal."""
+    idempotency_key = f"bulk-{source_file.sha256}"
+    batch = db.execute(
+        select(ImportBatch).where(ImportBatch.organisation_id == organisation_id, ImportBatch.idempotency_key == idempotency_key)
+    ).scalar_one_or_none() or ImportBatch(
+        organisation_id=organisation_id, source_file_id=source_file.entity_id,
+        idempotency_key=idempotency_key, started_at=datetime.now(timezone.utc),
+    )
+    batch.status = ImportProcessingStatus.FAILED
+    batch.quality_status = ImportQualityStatus.NOT_ASSESSED
+    batch.failure_reason = f"bulk import raised and was rolled back; no rows from this run were kept. {reason}"
+    batch.finished_at = datetime.now(timezone.utc)
+    db.add(batch)
+    db.flush()
+    return batch
+
+
 def ingest_disclosed_sample_fixture(db: Session, organisation_id: uuid.UUID) -> ImportOutcome:
     """Ingest the four real disclosed rows from ml/pipeline/disclosed_sample.py. Idempotent:
     re-running returns the existing batch's outcome instead of duplicating rows."""
@@ -239,7 +258,9 @@ def ingest_disclosed_sample_fixture(db: Session, organisation_id: uuid.UUID) -> 
     )
 
 
-def attempt_bulk_ingest(db: Session, organisation_id: uuid.UUID, source_file: SourceFile, settings: Settings) -> ImportOutcome:
+def attempt_bulk_ingest(
+    db: Session, organisation_id: uuid.UUID, source_file: SourceFile, settings: Settings, max_rows: int = W0_MAX_ROWS
+) -> ImportOutcome:
     """The real bulk path. Returns a `failed` outcome with no rows touched if the bytes are
     not retrieved and hash-verified — see module docstring."""
     import duckdb  # local import: only needed on this path
@@ -299,12 +320,18 @@ def attempt_bulk_ingest(db: Session, organisation_id: uuid.UUID, source_file: So
         )
 
     total = int(con.execute(f"SELECT count(*) FROM read_parquet('{local_path.as_posix()}')").fetchone()[0])
-    rows_to_process = min(total, W0_MAX_ROWS)
+    # max_rows may lower the cap (e.g. to fit a laptop) but never raise it past the W0 envelope.
+    row_cap = max(1, min(max_rows, W0_MAX_ROWS))
+    rows_to_process = min(total, row_cap)
     bounded_note = None
-    if total > W0_MAX_ROWS:
+    if total > row_cap:
+        reason = (
+            "the documented W0 test envelope (PRD S8)" if row_cap == W0_MAX_ROWS
+            else f"the operator's --max-rows {row_cap} (W0 envelope is {W0_MAX_ROWS})"
+        )
         bounded_note = (
-            f"file has {total} rows; this run processed the first {W0_MAX_ROWS} per the documented W0 test "
-            "envelope (PRD S8) rather than silently processing (or silently dropping) the remainder."
+            f"file has {total} rows; this run processed the first {row_cap} per {reason} "
+            "rather than silently processing (or silently dropping) the remainder."
         )
         logger.warning(bounded_note)
 

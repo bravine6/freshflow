@@ -125,3 +125,18 @@ def test_build_rolling_origin_split_synthetic_too_short_returns_none():
     series_start = date(2024, 1, 1)
     series_end = series_start + timedelta(days=config.min_contiguous_days_required - 2)  # 76 days: one short
     assert build_rolling_origin_split(series_start, series_end, config) is None
+
+
+def test_bulk_insert_pages_stay_under_postgres_parameter_limit():
+    """Regression for the first real bulk import: one 50,000-row INSERT needed ~550,000
+    bind parameters and PostgreSQL rejected it (limit 65,535 per statement)."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))  # mapping imports app.models
+    from ml.pipeline.mapping import PG_MAX_BIND_PARAMS, insert_page_size
+
+    for columns in (9, 10, 11, 24):
+        page = insert_page_size(columns)
+        assert page * (columns + 1) <= PG_MAX_BIND_PARAMS
+        assert (page + 1) * (columns + 1) > PG_MAX_BIND_PARAMS - (columns + 1)

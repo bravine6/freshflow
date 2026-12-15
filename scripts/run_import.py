@@ -23,7 +23,9 @@ from sqlalchemy import select  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 from app.core.db import SessionLocal, set_tenant_scope  # noqa: E402
 from app.models.identity import SourceFile  # noqa: E402
-from app.services.importer import attempt_bulk_ingest, attempt_retrieve_bulk_file, ingest_disclosed_sample_fixture  # noqa: E402
+from app.services.importer import (  # noqa: E402
+    W0_MAX_ROWS, attempt_bulk_ingest, attempt_retrieve_bulk_file, ingest_disclosed_sample_fixture, record_failed_bulk_batch,
+)  # noqa: E402
 
 MANIFEST_PATH = REPO_ROOT / "data" / "manifests" / "bootstrap_identity.json"
 
@@ -48,7 +50,7 @@ def run_sample() -> None:
         db.close()
 
 
-def run_bulk() -> None:
+def run_bulk(max_rows: int = W0_MAX_ROWS) -> None:
     settings = get_settings()
     org_id = _org_id()
     db = SessionLocal()
@@ -68,8 +70,18 @@ def run_bulk() -> None:
             set_tenant_scope(db, str(org_id))
             print(f"retrieval_status={sf.retrieval_status.value}"
                   + (f" reason={sf.retrieval_failure_reason}" if sf.retrieval_failure_reason else ""))
-            outcome = attempt_bulk_ingest(db, org_id, sf, settings)
-            db.commit()
+            try:
+                outcome = attempt_bulk_ingest(db, org_id, sf, settings, max_rows=max_rows)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - record any real failure, never leave it silent
+                db.rollback()
+                set_tenant_scope(db, str(org_id))
+                reason = f"{type(exc).__name__}: {str(exc).splitlines()[0][:300]}"
+                record_failed_bulk_batch(db, org_id, sf, reason)
+                db.commit()
+                print(f"import failed and was rolled back; recorded as a failed import_batch: {reason}", file=sys.stderr)
+                any_failed = True
+                continue
             set_tenant_scope(db, str(org_id))
             print(outcome.report())
             if outcome.status.value == "failed":
@@ -83,8 +95,16 @@ def run_bulk() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["sample", "bulk"])
+    parser.add_argument(
+        "--max-rows", type=int, default=W0_MAX_ROWS,
+        help=f"bulk only: import at most this many rows per file (default and ceiling {W0_MAX_ROWS:,}). "
+             "Rows come grouped by store and product in date order, so a prefix holds whole series (one partial at the cut).",
+    )
     args = parser.parse_args()
-    {"sample": run_sample, "bulk": run_bulk}[args.mode]()
+    if args.mode == "bulk":
+        run_bulk(args.max_rows)
+    else:
+        run_sample()
 
 
 if __name__ == "__main__":

@@ -79,6 +79,35 @@ def _get_or_create_series(
     return lookup
 
 
+# PostgreSQL's wire protocol allows at most 65,535 bind parameters in one statement. A
+# multi-row INSERT uses one parameter per column per row, so a 50,000-row chunk (~550,000
+# parameters) is rejected outright. Each chunk is therefore written in pages small enough
+# to stay under that limit; this was found when the first real bulk import ran.
+PG_MAX_BIND_PARAMS = 65_535
+
+
+def insert_page_size(columns_per_row: int) -> int:
+    """Largest row count per INSERT that keeps parameters under PG_MAX_BIND_PARAMS, with
+    one spare column for the entity_id the model generates on insert."""
+    return max(1, (PG_MAX_BIND_PARAMS - 1) // (columns_per_row + 1))
+
+
+def _insert_ignoring_duplicates(db: Session, model, rows: list[dict], conflict_columns: list[str]) -> int:
+    """INSERT ... ON CONFLICT DO NOTHING in parameter-safe pages; returns rows actually inserted."""
+    page = insert_page_size(len(rows[0]))
+    inserted = 0
+    for start in range(0, len(rows), page):
+        # Counted via RETURNING, not cursor.rowcount: through the ORM, rowcount for this
+        # statement comes back as -1 (unknown), which would corrupt the quality report.
+        stmt = (
+            pg_insert(model).values(rows[start:start + page])
+            .on_conflict_do_nothing(index_elements=conflict_columns)
+            .returning(model.entity_id)
+        )
+        inserted += len(db.execute(stmt).all())
+    return inserted
+
+
 def map_and_persist_bulk_chunk(
     db: Session,
     *,
@@ -131,18 +160,18 @@ def map_and_persist_bulk_chunk(
             )
 
     if sales_rows:
-        stmt = pg_insert(SalesObservation).values(sales_rows).on_conflict_do_nothing(
-            index_elements=["organisation_id", "source_file_id", "series_id", "event_date", "grain", "hour_index"]
+        inserted = _insert_ignoring_duplicates(
+            db, SalesObservation, sales_rows,
+            ["organisation_id", "source_file_id", "series_id", "event_date", "grain", "hour_index"],
         )
-        inserted = db.execute(stmt).rowcount
         result.accepted += inserted
         result.duplicate += len(sales_rows) - inserted
 
     if availability_rows:
-        stmt = pg_insert(AvailabilityObservation).values(availability_rows).on_conflict_do_nothing(
-            index_elements=["organisation_id", "source_file_id", "series_id", "event_date", "hour_index"]
+        _insert_ignoring_duplicates(
+            db, AvailabilityObservation, availability_rows,
+            ["organisation_id", "source_file_id", "series_id", "event_date", "hour_index"],
         )
-        db.execute(stmt)
 
     db.flush()
     return result
