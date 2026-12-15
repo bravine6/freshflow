@@ -191,7 +191,11 @@ def ingest_disclosed_sample_fixture(db: Session, organisation_id: uuid.UUID) -> 
     db.flush()
 
     # One series: all four disclosed rows are the same encoded store/product pair.
-    store_ref, product_ref = DISCLOSED_ROWS[0].encoded_store_ref, DISCLOSED_ROWS[0].encoded_product_ref
+    # Keyed exactly as the bulk importer keys the same rows (bare source ids "0", "38"), so
+    # the disclosed rows and their bulk copies land in ONE series. Step 9 found that the
+    # labels "store0"/"product38" made a second series for the same store/product pair.
+    store_ref = DISCLOSED_ROWS[0].encoded_store_ref.removeprefix("store")
+    product_ref = DISCLOSED_ROWS[0].encoded_product_ref.removeprefix("product")
     series = db.execute(
         select(Series).where(
             Series.organisation_id == organisation_id,

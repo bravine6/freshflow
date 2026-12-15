@@ -47,3 +47,7 @@ ml/artefacts/runs/
 # Written by every scripts/run_training.py run, so it describes the local database,
 # not the code; tracking it made git pull fail after a local run.
 ml/artefacts/manifests/exp001_execution_status.json
+
+# Step 9 validation evidence is written per machine by scripts/validate_data.py and
+# scripts/evaluate_models.py; it describes that machine's database and run.
+ml/artefacts/validation/

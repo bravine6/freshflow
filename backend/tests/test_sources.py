@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+
 from app.core.db import SessionLocal, set_tenant_scope
 from app.models.enums import ImportProcessingStatus
 from app.models.identity import ImportBatch
@@ -71,7 +73,7 @@ def test_unknown_import_batch_is_404(client, ds_headers):
     assert resp.status_code == 404
 
 
-def test_bulk_trigger_runs_in_the_background_and_ends_in_a_real_honest_failure(client, ds_headers):
+def test_bulk_trigger_runs_in_the_background_and_ends_in_a_real_honest_failure(client, ds_headers, monkeypatch):
     """End-to-end exercise of the 202-job-reference + BackgroundTasks path (sources.py's
     trigger_bulk_import / _run_bulk_import_job). huggingface.co is network-blocked by the
     agent proxy in this sandbox (see README "Known gaps"), so the only honest outcome is a
@@ -83,6 +85,21 @@ def test_bulk_trigger_runs_in_the_background_and_ends_in_a_real_honest_failure(c
     """
     files = client.get("/api/source-files", headers=ds_headers).json()
     train_file = next(f for f in files if f["filename"] == "train.parquet")
+    if train_file["retrieval_status"] == "retrieved":
+        # Step 9 defect DF-13: on a machine that already holds the real file, this test
+        # used to start a real bulk import of up to 1,000,000 rows against the real batch.
+        # The real-data import path is validated by scripts/validate_data.py instead.
+        pytest.skip("train.parquet already retrieved here; real import checked by scripts/validate_data.py")
+    # The failure is now produced deterministically, not by relying on this sandbox's
+    # network block: any download attempt raises the error a blocked network raises.
+    import requests
+
+    import app.services.importer as importer
+
+    def blocked(*args, **kwargs):
+        raise requests.exceptions.ProxyError("simulated: huggingface.co unreachable (test)")
+
+    monkeypatch.setattr(importer.requests, "get", blocked)
     sha256, sf_id, org_id = train_file["sha256"], train_file["entity_id"], _organisation_id(ds_headers)
 
     idempotency_key = f"bulk-{sha256}"

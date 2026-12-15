@@ -187,3 +187,146 @@ def check_budget_and_capacity_feasibility(
         unpriced_lines=unpriced,
         uncapacitated_lines=uncapacitated,
     )
+
+
+# --- Net order requirement through lead time and coverage (found missing in Step 9) ----
+#
+# Step 8 asked for "first-expiring-first-out projection through lead time and the coverage
+# period"; project_fefo_availability above projects on-hand lots only, and nothing
+# combined it with the forecast, confirmed incoming receipts and the delivery date. Step 9
+# validation (lead-time consumption, no double counting of incoming stock, unknown
+# freshness, unit mismatch, stale input, no model, delayed receipt, stock correction,
+# pack conflict, zero order) found that gap; compute_order_requirement closes it.
+
+
+@dataclass(frozen=True)
+class IncomingReceipt:
+    """A supplier-confirmed delivery not yet received. Counted once, on its arrival date."""
+
+    receipt_id: str
+    quantity: float
+    arrival_date: date
+    usable_until: date | None
+
+
+@dataclass(frozen=True)
+class DemandForecast:
+    """Forecast demand per day, in `unit`, made at `issued_for` (the forecast origin)."""
+
+    daily: dict[date, float]
+    unit: str
+    issued_for: date
+
+
+@dataclass(frozen=True)
+class OrderRequirement:
+    status: str                      # "ok" | "blocked"
+    reasons: tuple[str, ...]         # why blocked, or review flags when ok
+    raw_quantity: float | None       # before case-pack rounding; None when blocked
+    ordered_quantity: float | None
+    pack_count: int | None
+    lead_time_shortfall: float | None  # demand before delivery that stock cannot meet (not fixable by this order)
+    projected_waste_from_pack: float | None  # rounded-up stock expected to expire unsold
+    incoming_counted: tuple[str, ...]  # receipts that arrive before the coverage period ends
+
+
+def compute_order_requirement(
+    *,
+    lots: list[StockLotSnapshot],
+    stock_unit: str,
+    incoming: list[IncomingReceipt],
+    forecast: DemandForecast | None,
+    as_of: date,
+    delivery_date: date,
+    coverage_end: date,
+    new_lot_usable_days: int | None,
+    pack_size: float,
+    minimum_order_qty: float | None,
+    max_forecast_age_days: int = 1,
+) -> OrderRequirement:
+    """Quantity to order now, for delivery on `delivery_date`, to cover demand from the
+    delivery date up to (not including) `coverage_end`.
+
+    Day by day from `as_of`: lots past their usable date expire; confirmed receipts are
+    added on their arrival date (each exactly once); forecast demand is drawn
+    first-expiring-first-out. Demand before `delivery_date` that stock cannot meet is
+    reported as lead_time_shortfall -- this order cannot arrive in time for it, so it is
+    never added to the order. Demand from `delivery_date` that stock and receipts cannot
+    meet is the raw requirement, then rounded up to whole packs / the supplier minimum.
+
+    Refuses (status "blocked", no quantity) rather than guessing when: there is no
+    forecast, the forecast is stale or in a different unit from stock, a forecast day is
+    missing, or any lot or receipt has an unknown usable date (Step 6: an unknown
+    freshness boundary is never assumed)."""
+    reasons: list[str] = []
+    if forecast is None:
+        reasons.append("no_model: no valid forecast for this item")
+    else:
+        if forecast.unit != stock_unit:
+            reasons.append(f"unit_mismatch: forecast in '{forecast.unit}', stock in '{stock_unit}'")
+        if (as_of - forecast.issued_for).days > max_forecast_age_days:
+            reasons.append(f"stale_input: forecast issued for {forecast.issued_for}, older than {max_forecast_age_days} day(s) at {as_of}")
+        missing = [as_of + timedelta(days=i) for i in range((coverage_end - as_of).days)
+                   if as_of + timedelta(days=i) not in forecast.daily]
+        if missing:
+            reasons.append(f"incomplete_forecast: no forecast for {len(missing)} day(s) from {missing[0]}")
+    unknown = [l.lot_id for l in lots if l.usable_until is None] + [r.receipt_id for r in incoming if r.usable_until is None]
+    if unknown:
+        reasons.append(f"unknown_freshness: no usable-until date for {', '.join(unknown)}")
+    if not (as_of <= delivery_date < coverage_end):
+        reasons.append("invalid_window: need as_of <= delivery_date < coverage_end")
+    if any(q < 0 for q in [*(l.quantity for l in lots), *(r.quantity for r in incoming)]):
+        reasons.append("negative_quantity: a lot or receipt quantity is below zero")
+    if reasons:
+        return OrderRequirement("blocked", tuple(reasons), None, None, None, None, None, ())
+
+    stock: dict[str, list] = {l.lot_id: [l.quantity, l.usable_until] for l in lots}
+    pending = sorted(incoming, key=lambda r: r.arrival_date)
+    counted: list[str] = []
+    lead_shortfall = 0.0
+    coverage_shortfall = 0.0
+    day = as_of
+    while day < coverage_end:
+        for r in pending:
+            if r.arrival_date == day:
+                stock[f"incoming:{r.receipt_id}"] = [r.quantity, r.usable_until]
+                counted.append(r.receipt_id)
+        for entry in stock.values():
+            if entry[1] < day:  # past its last usable day
+                entry[0] = 0.0
+        need = forecast.daily[day]
+        for key in sorted(stock, key=lambda k: stock[k][1]):
+            if need <= 0:
+                break
+            take = min(stock[key][0], need)
+            stock[key][0] -= take
+            need -= take
+        if day < delivery_date:
+            lead_shortfall += need
+        else:
+            coverage_shortfall += need
+        day += timedelta(days=1)
+
+    flags: list[str] = []
+    overdue = [r.receipt_id for r in incoming if r.arrival_date < as_of]
+    if overdue:
+        # Expected before today but not received: not counted, so it cannot be double
+        # counted if it turns up as on-hand stock. Re-date it to count it again.
+        flags.append(f"overdue_receipt: {', '.join(overdue)} not counted until received or re-dated")
+    if lead_shortfall > 0:
+        flags.append(f"lead_time_shortfall: {lead_shortfall:g} of demand before delivery cannot be met by stock on hand or due")
+    pack = round_to_case_pack(coverage_shortfall, pack_size, minimum_order_qty)
+    waste = None
+    if pack.ordered_quantity > 0 and new_lot_usable_days is not None:
+        expires = delivery_date + timedelta(days=new_lot_usable_days)
+        sellable_after = sum(v for d, v in forecast.daily.items() if coverage_end <= d < expires)
+        excess = pack.ordered_quantity - coverage_shortfall
+        waste = max(0.0, excess - sellable_after)
+        if waste > 0:
+            flags.append(f"pack_conflict: rounding to packs/minimum adds {excess:g}, of which about {waste:g} would expire unsold")
+    if pack.ordered_quantity == 0:
+        flags.append("zero_order: stock on hand and confirmed receipts cover the period")
+    return OrderRequirement(
+        "ok", tuple(flags), coverage_shortfall, pack.ordered_quantity, pack.pack_count,
+        lead_shortfall, waste, tuple(counted),
+    )
