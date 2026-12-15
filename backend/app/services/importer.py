@@ -112,7 +112,7 @@ def attempt_retrieve_bulk_file(db: Session, source_file: SourceFile, settings: S
         db.flush()
         return source_file
 
-    url = f"https://huggingface.co/datasets/{settings.hf_dataset_repo}/resolve/{settings.hf_dataset_revision}/{source_file.filename}"
+    url = f"https://huggingface.co/datasets/{settings.hf_dataset_repo}/resolve/{settings.hf_dataset_revision}/{settings.hf_dataset_path_prefix}{source_file.filename}"
     try:
         resp = requests.get(url, stream=True, timeout=30)
         resp.raise_for_status()

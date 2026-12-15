@@ -18,6 +18,9 @@ class Settings(BaseSettings):
 
     hf_dataset_repo: str = "Dingdong-Inc/FreshRetailNet-50K"
     hf_dataset_revision: str = "c374e85975c82816c495acfa904cc55ab14a47d3"
+    # The published repo stores both files under data/ (its README config:
+    # data_files path data/train.parquet, data/eval.parquet), not at the repo root.
+    hf_dataset_path_prefix: str = "data/"
 
     # Real published facts about the two source files (Step 6 S2), used to register
     # source_file rows even before/without bytes being retrieved. These are not invented —
