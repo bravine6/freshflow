@@ -66,19 +66,27 @@ cd frontend && npm run dev
 # for why this is 4 rows and not the full 4.85M-row public dataset):
 .venv/bin/python scripts/run_import.py sample
 
-# Ingest the real bulk train.parquet/eval.parquet (only works once those
-# files are actually retrievable or placed at
-# data/raw/<revision>/{train,eval}.parquet -- see .env.example):
-.venv/bin/python scripts/run_import.py bulk
+# Ingest the real bulk train.parquet/eval.parquet (downloads from Hugging
+# Face and verifies SHA-256, or uses files placed at
+# data/raw/<revision>/{train,eval}.parquet -- see .env.example). Each daily
+# row carries 24 hourly stock flags, so 200,000 rows per file is ~2.5 GB in
+# Postgres; --max-rows keeps it laptop-sized (ceiling 1,000,000). Safe to
+# re-run: duplicates are skipped and counted.
+.venv/bin/python scripts/run_import.py bulk --max-rows 200000
 
-# Run the real EXP-001 eligibility/training pipeline against every series
-# currently in the database (idempotent; writes a real model_version +
-# forecast_run row per candidate/track, honestly ineligible/blocked today):
+# Watch a running import from a second terminal (table size grows):
+.venv/bin/python scripts/import_progress.py
+
+# Assess, then train and evaluate track S (M-01..M-04) on the imported data.
+# Fits on train+dev, picks a candidate on calibration, then scores the
+# untouched final test; saves everything to ml/artefacts/runs/<run_id>/ and
+# marks a version eligible only after its saved artefact reloads and
+# reproduces its predictions. NHITS dominates the run time (CPU).
 .venv/bin/python scripts/run_training.py
 
-# Tests (three independent suites, 181 passing as of this build):
+# Tests (three independent suites, 191 passing as of this build):
 .venv/bin/python -m pytest backend/tests/ -q      # 139 -- API, RBAC, workflow
-.venv/bin/python -m pytest ml/tests/ -q            # 24  -- features, baselines,
+.venv/bin/python -m pytest ml/tests/ -q            # 34  -- features, baselines, experiment,
                                                     #        LightGBM/NHITS, real
                                                     #        disclosed-sample fixture
 cd frontend && npm test                            # 18  -- API client, blocked-
@@ -108,11 +116,13 @@ cd frontend && npm test                            # 18  -- API client, blocked-
   shared dev database to force-exercise that path -- was considered and
   rejected: it would itself be exactly the kind of fabricated business
   record this project has refused to produce at every other step.
-- **Registered but not trained:** all 8 model_version rows (M-01 seasonal
-  naive, M-02 moving average, M-03 LightGBM, M-04 NHITS, each for both
-  EXP-001 tracks S and A) are real rows with a real, specific
-  `ineligibility_reason` each. `any_candidate_trained` is `false`. See
-  Known gap #1 -- this is the single most consequential gap in this build.
+- **Training (track S):** `scripts/run_training.py` trains M-01 seasonal
+  naive, M-02 moving average, M-03 LightGBM and M-04 NHITS once series have
+  77+ contiguous real days, writes `model_evaluation` rows (calibration and
+  final test, all days and in-stock days) and a 7-day forecast after the
+  data, shown on Screen 04. Track A stays untrained (Known gap #1). Whether
+  any model has actually been trained in a given database is recorded in
+  `ml/artefacts/manifests/exp001_execution_status.json`.
 
 ## Known gaps
 
@@ -120,26 +130,27 @@ Disclosed in code at the point each one matters (grep `docs/OPERATING_
 INSTRUCTIONS.md` across the repo to find every cross-reference), gathered
 here in one place.
 
-1. **No candidate has actually been trained on real bulk data.** Bulk
-   retrieval of `train.parquet` / `eval.parquet` from `huggingface.co` is
-   network-blocked in the environment this was built in (the sandbox's
-   outbound allowlist does not include it). The only real data reachable is
-   the 4 rows Step 6 disclosed verbatim (`ml/pipeline/disclosed_sample.py`),
-   which span 2 contiguous real days for one series -- nowhere near
-   EXP-001's 77-contiguous-day minimum. `scripts/run_training.py` registers
-   all 4 candidates x 2 tracks as real rows with this exact reason
-   (`ml/artefacts/manifests/exp001_execution_status.json` carries the
-   machine-readable version). The LightGBM and NHITS training code itself
-   is real and is exercised end-to-end by `ml/tests/test_lightgbm_smoke.py`
-   / `test_nhits_smoke.py` against small synthetic numeric fixtures that
-   exist solely to prove the pipeline mechanics (quantile objective, direct
-   multi-horizon strategy, MQLoss, chronological splits) are wired
-   correctly -- those fixtures are never written to the application
-   database and never presented as a trained retailer model. **Recovery:**
-   supply the two files at `data/raw/<revision>/{train,eval}.parquet` (the
-   importer and `.env.example` explain the exact path), or run this
-   repository somewhere `huggingface.co` is reachable, then re-run
-   `scripts/run_import.py bulk` and `scripts/run_training.py`.
+1. **Training has not yet run on the real dataset in the build workspace.**
+   That workspace cannot reach `huggingface.co`, so the real bulk import and
+   training were first run on the project owner's own machine; this file does
+   not record their scores (see that run's `ml/artefacts/runs/<run_id>/` and
+   Screen 04). The pipeline itself was tested end to end -- import, de-dup on
+   re-run, train, reload check, database writes, Screen 04 -- on a throwaway
+   copy of the database filled with synthetic series, which was then
+   deleted; those runs are not evidence about real demand. Related limits:
+   - **Track A is not trained.** Its target (available-period demand proxy)
+     needs hourly sales; the importer maps daily `sale_amount` and the
+     hourly stock flags but not the hourly sales split.
+   - **No known future inputs are used.** No archived weather forecasts or
+     pre-announced promotions were supplied, so none are features.
+   - **Live inference** is limited to the forecast each training run writes
+     for the first day after the data; other origins return 501.
+   - **NHITS is not bit-for-bit reproducible across separate runs** on CPU
+     (seeded, but thread scheduling differs); within a run, the reload check
+     requires the saved model to reproduce its predictions exactly.
+   - **Quantile post-processing:** M-03/M-04 quantiles are clipped at 0 and
+     sorted per row (sales cannot be negative; independent quantile models
+     can cross). Recorded in each run's `training_config.json`.
 2. **OIDC is not selected (Step 5 ADR-004, open).** `X-Demo-User` is a
    development stand-in, not an authentication system, and must never be
    deployed as-is (`backend/app/core/security.py`). It resolves to a real
@@ -199,12 +210,14 @@ model into the interface. Operational ordering is available only where its
 input contract is satisfied. Remaining gaps are visible and no capability is
 falsely shown as completed."*
 
-- Real imported records (the 4-row disclosed sample, genuinely ingested, not
-  generated) do flow through to the interface, including through a real,
-  reproducible model-eligibility decision -- which today is honestly
-  `ineligible` for every candidate, for a real, specific, displayed reason
-  (gap #1). That honest `ineligible`/`blocked` state, not a placeholder
-  prediction, is what "flows through" means here.
+- Real imported records flow through trained, reload-checked models into
+  the interface: bulk FreshRetailNet-50K rows are imported with hash
+  verification, the four track S candidates are trained and evaluated on
+  them, and Screen 04 shows each one's measured accuracy and its 7-day
+  forecast. In a database with too little history (such as the build
+  workspace's 4-row sample), every candidate instead shows its real
+  `ineligible` reason, never a placeholder prediction. Results on the real
+  data come from the run on the owner's machine (gap #1).
 - Operational ordering (recommendations, approval, export, receiving, waste)
   is implemented as real code and is unavailable end-to-end, in the API and
   in the UI, because its input contract (a recruited retailer, EVD-002) is

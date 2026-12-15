@@ -53,16 +53,14 @@ and the complete list of known gaps are in
 
 ## Known gaps (see OPERATING_INSTRUCTIONS.md for the full list)
 
-The most consequential one: **no model candidate has been trained on real
-bulk data** -- `huggingface.co` is network-blocked in the environment this
-was built in, so training only ever reached the 4-row disclosed sample
-(2 contiguous days, far short of the 77-day minimum). The pipeline code
-(LightGBM, NHITS) is real and tested against synthetic fixtures; it has
-simply never been run against enough real rows to produce a usable model
-yet. Supplying the two parquet files unblocks this with no code changes.
+Training (M-01..M-04, track S) is implemented: `scripts/run_import.py bulk
+--max-rows 200000` then `scripts/run_training.py`. It has been tested end to
+end on synthetic data in a throwaway database, but not run on the real
+dataset in the build workspace, which cannot reach Hugging Face. Track A is not
+trained (its target needs hourly sales, which are not mapped).
 
 Everything else -- schema, RLS tenant isolation, the importer, the ordering-
 policy math, the review/approval/export/receiving/waste workflow, the
-frontend -- is real and tested (181 passing tests across three suites).
+frontend -- is real and tested (191 passing tests across three suites).
 Operational ordering is implemented but unreachable end-to-end because no
 retailer has been recruited (not because of a feature flag).

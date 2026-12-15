@@ -4,7 +4,7 @@
 import { api } from './client'
 import type {
   AuditRecordOut, BlockedListOut, BusinessSettingVersionOut, ExternalOrderEventOut, ForecastRunOut,
-  ForecastValueOut, ImportBatchOut, ImportRejectionOut, IncomingOrderLineOut, LivenessOut, ModelVersionOut,
+  ForecastValueOut, ImportBatchOut, ImportRejectionOut, IncomingOrderLineOut, LivenessOut, ModelEvaluationOut, ModelVersionOut,
   PipelineHealthOut, ReadinessOut, ReceiptLineOut, RegisterCandidatesResponse, ReleaseStatusOut,
   RequestForecastRequest, SalesObservationOut, SeriesOut, SourceDatasetOut, SourceFileOut, StockLotOut,
   StockReconciliationOut, StoreOut, SupplierOut, SupplierProductTermOut, TriggerBulkImportResponse, WasteEventOut,
@@ -40,12 +40,14 @@ export const registry = {
   list: (u: string) => api(u).get<ModelVersionOut[]>('/model-versions'),
   get: (u: string, id: string) => api(u).get<ModelVersionOut>(`/model-versions/${id}`),
   assess: (u: string) => api(u).post<RegisterCandidatesResponse>('/model-versions/assess'),
+  evaluations: (u: string) => api(u).get<ModelEvaluationOut[]>('/model-evaluations'),
 }
 
 export const forecasts = {
   list: (u: string) => api(u).get<ForecastRunOut[]>('/forecast-runs'),
   get: (u: string, id: string) => api(u).get<ForecastRunOut>(`/forecast-runs/${id}`),
-  values: (u: string, id: string) => api(u).get<ForecastValueOut[]>(`/forecast-runs/${id}/values`),
+  values: (u: string, id: string, seriesId?: string) =>
+    api(u).get<ForecastValueOut[]>(`/forecast-runs/${id}/values${seriesId ? `?series_id=${encodeURIComponent(seriesId)}` : ''}`),
   request: (u: string, body: RequestForecastRequest) => api(u).post<ForecastRunOut>('/forecast-runs', body),
 }
 

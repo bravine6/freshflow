@@ -275,6 +275,18 @@ export interface ForecastValueOut {
   value_normalised_scale: number | null
   unit_label: string
 }
+export interface ModelEvaluationOut {
+  entity_id: string
+  model_version_id: string
+  split_name: string
+  cohort: string
+  mae: number | null
+  wape: number | null
+  signed_bias: number | null
+  pinball_loss: number | null
+  coverage: number | null
+  executed_at: string
+}
 export interface RequestForecastRequest {
   candidate_code: string
   track: string

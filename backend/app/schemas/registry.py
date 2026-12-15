@@ -36,3 +36,21 @@ class RegisterCandidatesResponse(BaseModel):
     skipped: int
     real_series_on_file: int
     track_eligibility: list[TrackEligibilityOut]
+
+
+class ModelEvaluationOut(BaseModel):
+    """One executed evaluation (ENT-029). Metrics are on the dataset's normalised sales
+    scale; pinball_loss and coverage are null for point-only candidates (M-01, M-02)."""
+    entity_id: uuid.UUID
+    model_version_id: uuid.UUID
+    split_name: str
+    cohort: str
+    mae: float | None
+    wape: float | None
+    signed_bias: float | None
+    pinball_loss: float | None
+    coverage: float | None
+    executed_at: datetime
+
+    class Config:
+        from_attributes = True

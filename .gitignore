@@ -39,3 +39,7 @@ pgdata/
 # build output, not source; re-created by every `pytest ml/tests/` run.
 lightning_logs/
 *.ckpt
+
+# Trained model binaries, predictions and run logs are reproducible outputs, not source;
+# each run writes ml/artefacts/runs/<run_id>/ (see scripts/run_training.py).
+ml/artefacts/runs/

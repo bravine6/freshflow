@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -77,6 +77,23 @@ def _get_or_create_series(
         db.flush()
         lookup[(store_ref, product_ref)] = s.entity_id
     return lookup
+
+
+def refresh_series_observed_ranges(db: Session, series_ids: list[uuid.UUID] | None = None) -> int:
+    """Set each series' first/last_observed_date from its real daily sales rows. Series are
+    created with a 1970-01-01 placeholder before their rows exist; without this they would
+    keep it. Pass series_ids to limit the update (one import chunk), or None for all
+    series visible in the current tenant scope. Returns the number of series updated."""
+    where = "WHERE grain = 'DAILY'" + (" AND series_id = ANY(CAST(:ids AS uuid[]))" if series_ids is not None else "")
+    params = {"ids": [str(i) for i in series_ids]} if series_ids is not None else {}
+    stmt = text(
+        "UPDATE series SET first_observed_date = agg.mn, last_observed_date = agg.mx "
+        f"FROM (SELECT series_id, min(event_date) AS mn, max(event_date) AS mx FROM sales_observation {where} GROUP BY series_id) agg "
+        "WHERE series.entity_id = agg.series_id "
+        "AND (series.first_observed_date <> agg.mn OR series.last_observed_date <> agg.mx)"
+    )
+    result = db.execute(stmt, params)
+    return result.rowcount or 0
 
 
 # PostgreSQL's wire protocol allows at most 65,535 bind parameters in one statement. A
@@ -173,5 +190,6 @@ def map_and_persist_bulk_chunk(
             ["organisation_id", "source_file_id", "series_id", "event_date", "hour_index"],
         )
 
+    refresh_series_observed_ranges(db, list(set(series_lookup.values())))
     db.flush()
     return result

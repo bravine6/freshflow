@@ -1,12 +1,10 @@
 """Step 5 S4 "Forecasts": request a versioned forecast with source snapshot, origin,
 target/scale and horizon; return valid output or explicit blocked/failed/stale reason.
 
-Every M-01..M-04/track model_version in this deployment is currently INELIGIBLE (see
-registry.py, ml/tests/test_features.py's real-disclosed-sample eligibility test): the
-only real series on file has 2 contiguous real days against a 77-day requirement. So
-every live request through this router honestly resolves to validity=blocked with a
-real reason and value=null -- never a placeholder, guessed zero, or cached prediction
-(Step 5 S9 "Computation/artefact failure" row).
+A version that is not ELIGIBLE (not trained, or failed its reload check) resolves to
+validity=blocked with its real reason and no values -- never a placeholder, guessed zero,
+or cached prediction (Step 5 S9). A trained version's run for the first day after the
+data is written by scripts/run_training.py with real forecast_value rows.
 """
 from __future__ import annotations
 
@@ -46,11 +44,15 @@ def get_forecast_run(run_id: uuid.UUID, principal: Principal = Depends(require_d
 
 
 @router.get("/forecast-runs/{run_id}/values", response_model=list[ForecastValueOut])
-def get_forecast_values(run_id: uuid.UUID, principal: Principal = Depends(require_data_science), db: Session = Depends(get_db)) -> list[ForecastValueOut]:
-    rows = db.execute(
-        select(ForecastValue).where(ForecastValue.organisation_id == principal.organisation_id, ForecastValue.forecast_run_id == run_id)
-        .order_by(ForecastValue.target_date.asc(), ForecastValue.quantile.asc())
-    ).scalars().all()
+def get_forecast_values(
+    run_id: uuid.UUID, series_id: uuid.UUID | None = None,
+    principal: Principal = Depends(require_data_science), db: Session = Depends(get_db),
+) -> list[ForecastValueOut]:
+    """All series' values for the run, or one series' (a trained run holds thousands)."""
+    stmt = select(ForecastValue).where(ForecastValue.organisation_id == principal.organisation_id, ForecastValue.forecast_run_id == run_id)
+    if series_id is not None:
+        stmt = stmt.where(ForecastValue.series_id == series_id)
+    rows = db.execute(stmt.order_by(ForecastValue.target_date.asc(), ForecastValue.quantile.asc())).scalars().all()
     return [ForecastValueOut.model_validate(r) for r in rows]
 
 
@@ -97,11 +99,14 @@ def request_forecast(
         # assumed, per Step 5 S9's "no placeholder ... silently substituted" rule.
         validity, block_reason = ForecastValidityStatus.FAILED, "eligible model_version has no artefact_uri recorded; refusing to serve an unverified prediction"
     else:
-        # Not reachable in this environment: no model_version is ever ELIGIBLE while the
-        # only real series has 2 contiguous real days against a 77-day requirement (see
-        # registry.py). Left honestly unimplemented rather than writing untestable live-
-        # inference code against an artefact format this deployment has never produced.
-        raise HTTPException(status_code=501, detail="live inference for an eligible candidate is not implemented in this build")
+        # Trained versions already carry a forecast for the first day after the data
+        # (written by the training run and returned above as an exact replay). Inference
+        # at any other origin is not implemented: it would need data the run did not see.
+        raise HTTPException(
+            status_code=501,
+            detail="this build only serves the forecast the training run produced for the first day after the data; "
+                   "re-run scripts/run_training.py after importing newer data for a later origin",
+        )
 
     forecast_run = ForecastRun(
         organisation_id=principal.organisation_id, store_id=None, model_version_id=model_version.entity_id, fallback_of_run_id=None,

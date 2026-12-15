@@ -72,10 +72,17 @@ def _series_eligibility_s_track(db: Session, series: Series) -> tuple[bool, str,
     return result.eligible, result.reason, result.contiguous_days_available
 
 
+A_TRACK_TARGET_NOT_BUILT = (
+    "target_not_built: track A's available-period demand proxy needs hourly sales; the importer maps daily "
+    "sale_amount and the hourly stock flags but not the hourly sales split, so the proxy cannot be built from "
+    "real rows yet (building it otherwise would mean inventing an hourly split)"
+)
+
+
 def _series_eligibility_a_track(db: Session, series: Series) -> tuple[bool, str, int]:
-    """Track A (available_period_demand_proxy): requires per-hour availability_observation
-    rows to build the fully-in-stock proxy target at all, on top of the same 77-contiguous-
-    day requirement as track S."""
+    """Track A (available_period_demand_proxy). Needs per-hour availability rows AND hourly
+    sales to build the fully-in-stock proxy target. Availability rows arrive with the bulk
+    import; hourly sales are not mapped yet, so the target cannot be constructed."""
     has_availability = db.execute(
         select(AvailabilityObservation.entity_id).where(AvailabilityObservation.series_id == series.entity_id).limit(1)
     ).first() is not None
@@ -85,7 +92,7 @@ def _series_eligibility_a_track(db: Session, series: Series) -> tuple[bool, str,
             "available_period_demand_proxy target (track A) cannot be constructed at all, independent of "
             "how much sales history exists"
         ), 0
-    return _series_eligibility_s_track(db, series)
+    return False, A_TRACK_TARGET_NOT_BUILT, 0
 
 
 def assess_track_eligibility(db: Session, organisation_id: uuid.UUID, all_series: list[Series] | None = None) -> dict[str, TrackOutcome]:
@@ -104,7 +111,9 @@ def assess_track_eligibility(db: Session, organisation_id: uuid.UUID, all_series
         best = None  # (eligible, reason, contiguous_days) tracking the longest contiguous run seen
         for series in all_series:
             eligible, reason, contiguous_days = checker(db, series)
-            if best is None or contiguous_days > best[2]:
+            # Track A is never eligible here; once any series has stock flags, report the
+            # real blocker (target not built) rather than the first series' missing flags.
+            if best is None or contiguous_days > best[2] or (reason == A_TRACK_TARGET_NOT_BUILT and best[1] != reason):
                 best = (eligible, reason, contiguous_days)
             if eligible:
                 break
@@ -124,8 +133,9 @@ class RegisterOutcome:
 def register_candidates(db: Session, organisation_id: uuid.UUID) -> RegisterOutcome:
     """Idempotent: for every (candidate_code, track) pair not already registered for this
     organisation's source_dataset, write a real model_version (+ forecast_run) row
-    reflecting the REAL eligibility outcome computed above. Never trains anything itself.
-    Caller must db.commit()."""
+    reflecting the REAL eligibility outcome computed above. Never trains anything itself:
+    app.services.training does that, and is the only place a version becomes ELIGIBLE
+    (after its saved artefact reloads and reproduces its predictions). Caller must db.commit()."""
     dataset = db.execute(select(SourceDataset).where(SourceDataset.organisation_id == organisation_id)).scalars().first()
     if dataset is None:
         raise RuntimeError("source_dataset not registered — run scripts/seed_dev_identity.py first")
@@ -148,18 +158,28 @@ def register_candidates(db: Session, organisation_id: uuid.UUID) -> RegisterOutc
                     ModelVersion.track == track,
                 )
             ).scalars().first()
+            outcome = track_outcomes[track]
             if existing is not None:
+                # A trained (ELIGIBLE) version is left alone. An untrained one is refreshed so
+                # its reason reflects the data on file now (e.g. after a bulk import), not
+                # whatever was true when it was first registered.
+                if existing.eligibility_status != ModelEligibilityStatus.ELIGIBLE:
+                    existing.eligibility_status = ModelEligibilityStatus.NOT_ASSESSED if outcome.eligible else ModelEligibilityStatus.INELIGIBLE
+                    existing.ineligibility_reason = (
+                        "awaiting training run (enough real history; not yet trained)" if outcome.eligible else outcome.reason
+                    )
                 skipped += 1
                 continue
 
-            outcome = track_outcomes[track]
             model_version = ModelVersion(
                 organisation_id=organisation_id,
                 source_dataset_id=dataset.entity_id, store_id=None, evaluation_id=None, promoted_by_user_id=None,
                 candidate_code=candidate_code, display_name=meta["display_name"], track=track,
                 config=meta["config"],
-                eligibility_status=ModelEligibilityStatus.ELIGIBLE if outcome.eligible else ModelEligibilityStatus.INELIGIBLE,
-                ineligibility_reason=None if outcome.eligible else outcome.reason,
+                # Enough history is necessary, not sufficient: a version only becomes ELIGIBLE
+                # once training has saved and reload-checked its artefact.
+                eligibility_status=ModelEligibilityStatus.NOT_ASSESSED if outcome.eligible else ModelEligibilityStatus.INELIGIBLE,
+                ineligibility_reason="awaiting training run (enough real history; not yet trained)" if outcome.eligible else outcome.reason,
                 artefact_uri=None,
                 registered_at=now,
             )
@@ -172,7 +192,7 @@ def register_candidates(db: Session, organisation_id: uuid.UUID) -> RegisterOutc
                 origin_date=origin_date, horizon_days=SHARED_SPLIT_CONFIG["horizon_days"],
                 information_cutoff_at=now,
                 validity=ForecastValidityStatus.NOT_GENERATED if outcome.eligible else ForecastValidityStatus.BLOCKED,
-                block_reason=None if outcome.eligible else outcome.reason,
+                block_reason="awaiting training run" if outcome.eligible else outcome.reason,
                 requested_at=now, completed_at=now,
             )
             db.add(forecast_run)
