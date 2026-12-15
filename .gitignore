@@ -56,3 +56,4 @@ ml/artefacts/monitoring/
 
 # Database dumps and model archives (scripts/backup.py) hold real records: never commit.
 backups/
+ml/artefacts/demo/

@@ -4,6 +4,17 @@ Changes are grouped by kind so their effects can be judged separately: **code**
 (software behaviour), **model** (how forecasts are produced or published), **policy**
 (ordering rules), and **operations**. Defect IDs refer to the Step 9 defect register.
 
+## v0.10.1 — 15 Dec 2026 (Step 11: handover)
+
+There is no change to application behaviour, models, policy or schema. Release status stays R0 research.
+
+- `scripts/demo_series.py` picks one real series by a fixed rule, or by `--series`, from a saved run. It shows that series' final-test forecasts beside the sales recorded later, with the run id, dataset revision, file hashes and code version.
+  - Output goes to `ml/artefacts/demo/` (gitignored).
+  - Nothing is re-trained or re-predicted.
+  - It was tested on synthetic data in a throwaway database, which was then deleted.
+- `docs/HANDOVER.md` covers responsibilities (unassigned roles marked), source permissions, mappings, commands, API and schema, and operating limits.
+- `docs/MODEL_CARD.md` describes the models, data, split, measured results and limits on use.
+
 ## v0.10.0 — 15 Dec 2026 (Step 10: refine and stage)
 
 There are no changes to requirement IDs, data contracts or the database schema, and no new migration (head stays `c7d1e2f3a4b5`).

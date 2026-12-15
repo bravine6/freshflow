@@ -51,7 +51,9 @@ Full instructions, every command (ingestion, training, each test suite),
 and the complete list of known gaps are in
 **[`docs/OPERATING_INSTRUCTIONS.md`](docs/OPERATING_INSTRUCTIONS.md)**.
 Staging, backups, monitoring, rollback and the pilot plan are in
-**[`docs/RUNBOOK.md`](docs/RUNBOOK.md)**; changes per release in
+**[`docs/RUNBOOK.md`](docs/RUNBOOK.md)**; the technical handover is
+[`docs/HANDOVER.md`](docs/HANDOVER.md) and the model card
+[`docs/MODEL_CARD.md`](docs/MODEL_CARD.md); changes per release in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Known gaps (see OPERATING_INSTRUCTIONS.md for the full list)
