@@ -1,6 +1,6 @@
-"""Step 5 S4 "Forecasts". Every model_version in this deployment is currently INELIGIBLE
-(test_registry.py), so every real request through this router must honestly resolve to
-validity=blocked with a real reason and a null value -- never a placeholder number.
+"""Step 5 S4 "Forecasts". An untrained model_version must resolve to validity=blocked
+with its real reason and no values -- never a placeholder number; a trained (promoted)
+one serves its real forecast run. Written to hold in either database state (DF-14).
 """
 from __future__ import annotations
 
@@ -34,9 +34,12 @@ def test_request_forecast_honestly_blocks_and_replay_is_idempotent(client, ds_he
     )
     assert first.status_code == 200
     first_body = first.json()
-    assert first_body["validity"] == "blocked"
-    assert first_body["block_reason"] == mv["ineligibility_reason"]
     assert first_body["model_version_id"] == mv["entity_id"]
+    if mv["eligibility_status"] == "eligible":
+        assert first_body["validity"] == "valid"
+    else:
+        assert first_body["validity"] == "blocked"
+        assert first_body["block_reason"] == mv["ineligibility_reason"]
 
     # Exact replay (same candidate/track => same model_version_id/origin_date) must return
     # the SAME run, not a second row -- Step 5 S4's exact-replay rule.
@@ -49,14 +52,16 @@ def test_request_forecast_honestly_blocks_and_replay_is_idempotent(client, ds_he
 
 
 def test_blocked_forecast_run_has_no_forecast_values(client, ds_headers):
-    """A normal read of a blocked forecast returns its explicit business state and null
-    value (Step 5 architecture doc, S9) -- there must be zero ForecastValue rows, never a
-    guessed or interpolated number standing in for the missing prediction."""
-    _ensure_model_version(client, ds_headers, "M-01", "S")
+    """A blocked forecast has zero ForecastValue rows (Step 5 S9), never a guessed number
+    standing in for the missing prediction; a valid one has real values."""
+    mv = _ensure_model_version(client, ds_headers, "M-01", "S")
     run = client.post("/api/forecast-runs", headers=ds_headers, json={"candidate_code": "M-01", "track": "S"}).json()
     values = client.get(f"/api/forecast-runs/{run['entity_id']}/values", headers=ds_headers)
     assert values.status_code == 200
-    assert values.json() == []
+    if run["validity"] == "valid":
+        assert mv["eligibility_status"] == "eligible" and values.json()
+    else:
+        assert values.json() == []
 
 
 def test_get_forecast_run_by_id_round_trips(client, ds_headers):

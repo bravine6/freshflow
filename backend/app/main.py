@@ -10,9 +10,12 @@ import logging
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from pathlib import Path
+
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import IntegrityError
 
+from app.core.config import get_settings
 from app.api.routers import audit, exports, forecasts, health, masters, platform, receiving, recommendations, registry, series, sources
 
 logger = logging.getLogger("freshflow.api")
@@ -26,9 +29,10 @@ app = FastAPI(
 # Dev-only CORS for the Vite dev server (frontend/vite.config.ts). ADR-003 (hosting/region)
 # is still open, so there is no production origin to configure yet -- see
 # docs/OPERATING_INSTRUCTIONS.md "Known gaps".
+settings = get_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[o.strip() for o in settings.freshflow_allowed_origins.split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -57,6 +61,22 @@ app.include_router(receiving.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
 
 
-@app.get("/")
-def root() -> dict:
-    return {"service": "freshflow-api", "release_mode": "R0", "docs": "/docs"}
+_static = Path(settings.freshflow_static_dir).resolve() if settings.freshflow_static_dir else None
+if _static is not None and (_static / "index.html").is_file():
+    # Built interface served by this process (staging). Real files are served as they are;
+    # any other non-API path returns index.html so the app's own routes (/forecasts, ...)
+    # work on reload. API paths never fall through to the interface.
+    @app.get("/{path:path}", include_in_schema=False)
+    def interface(path: str):
+        if path.startswith("api/") or path == "api":
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        candidate = (_static / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(_static):
+            return FileResponse(candidate)
+        if "." in path.rsplit("/", 1)[-1]:  # a missing file (asset, icon), not an app route
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        return FileResponse(_static / "index.html")
+else:
+    @app.get("/")
+    def root() -> dict:
+        return {"service": "freshflow-api", "release_mode": "R0", "docs": "/docs"}

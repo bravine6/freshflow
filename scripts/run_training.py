@@ -9,8 +9,9 @@
 2. Training (app.services.training.run_track_s_training), only if track S has enough
    history: fits M-01..M-04 on train + dev, selects on calibration, then scores the
    untouched final test; saves every artefact under ml/artefacts/runs/<run_id>/, reloads
-   each and requires identical predictions before marking it eligible; writes
-   model_evaluation, forecast_run and forecast_value rows.
+   each and requires identical predictions. The result is a CANDIDATE run: the app keeps
+   serving the previously promoted run until scripts/promote_run.py (or --promote with
+   --by and --reason) publishes it.
 
 Track A is never trained in this build (its target needs hourly sales, which are not
 mapped). Re-running is safe: a new run directory is written and the S versions are
@@ -29,7 +30,7 @@ sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 from app.core.db import SessionLocal, set_tenant_scope  # noqa: E402
 from app.services.forecasting import register_candidates  # noqa: E402
-from app.services.training import run_track_s_training  # noqa: E402
+from app.services.training import promote_run, run_track_s_training  # noqa: E402
 from ml.pipeline.mapping import refresh_series_observed_ranges  # noqa: E402
 
 MANIFEST_PATH = REPO_ROOT / "data" / "manifests" / "bootstrap_identity.json"
@@ -44,6 +45,15 @@ def _org_id() -> uuid.UUID:
 
 
 def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Assess, then train a candidate run. Promotion is a separate, reviewed step.")
+    ap.add_argument("--promote", action="store_true", help="also promote this run (needs --by and --reason)")
+    ap.add_argument("--by", default="", help="name of the person approving promotion")
+    ap.add_argument("--reason", default="", help="why this run is being promoted")
+    args = ap.parse_args()
+    if args.promote and not (args.by.strip() and args.reason.strip()):
+        sys.exit("--promote needs --by \"<name>\" and --reason \"<why>\"")
     org_id = _org_id()
     db = SessionLocal()
     try:
@@ -81,6 +91,14 @@ def main() -> None:
                     print(f"  {code}: NOT trained -- {training.failed.get(code, 'not run')}")
             print(f"selected on calibration (before final_test was scored): {training.selected_candidate}")
             print(f"artefacts: {training.run_dir}")
+            if training.trained and args.promote:
+                changed = promote_run(db, org_id, training.run_dir, args.by, args.reason)
+                db.commit()
+                print(f"PROMOTED run {training.run_id} by {args.by}: {changed}")
+            elif training.trained:
+                print(f"\nCandidate run {training.run_id} saved and NOT promoted; the app still serves the previous run.")
+                print("Review it (scripts/evaluate_models.py --run <id>), then publish it with:")
+                print(f'  scripts/promote_run.py --run {training.run_id} --by "<your name>" --reason "<why>"')
         else:
             print("\nNo training run: no series has enough contiguous real history for track S yet.")
 
@@ -95,6 +113,7 @@ def main() -> None:
             # True only when a model was actually fitted AND its saved artefact reloaded and
             # reproduced its predictions -- never merely because enough history exists.
             "any_candidate_trained": bool(trained),
+            "promoted": bool(training and training.trained and args.promote),
             "trained_candidates_track_S": trained,
             "not_trained": training.failed if training else {},
             "training_run_id": training.run_id if training else None,

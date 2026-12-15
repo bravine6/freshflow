@@ -13,7 +13,13 @@ class Settings(BaseSettings):
 
     database_url: str
     database_owner_url: str
-    freshflow_env: str = "local"
+    database_backup_url: str | None = None  # read-only BYPASSRLS role for pg_dump (Step 10)
+    freshflow_env: str = "local"  # local | staging | production
+    # Comma-separated browser origins allowed to call the API (dev server by default).
+    freshflow_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # Folder holding the built frontend (frontend/dist). When set, the API process also
+    # serves the interface, so staging runs as one process plus PostgreSQL.
+    freshflow_static_dir: str | None = None
     freshflow_secret_key: str
 
     hf_dataset_repo: str = "Dingdong-Inc/FreshRetailNet-50K"

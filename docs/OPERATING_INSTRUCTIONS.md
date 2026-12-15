@@ -79,13 +79,33 @@ cd frontend && npm run dev
 
 # Assess, then train and evaluate track S (M-01..M-04) on the imported data.
 # Fits on train+dev, picks a candidate on calibration, then scores the
-# untouched final test; saves everything to ml/artefacts/runs/<run_id>/ and
-# marks a version eligible only after its saved artefact reloads and
-# reproduces its predictions. NHITS dominates the run time (CPU).
+# untouched final test; saves everything to ml/artefacts/runs/<run_id>/ with
+# run_summary.json and a SHA-256 of every model file. This makes a CANDIDATE
+# only: the app keeps serving the previous run. NHITS dominates the run time.
 .venv/bin/python scripts/run_training.py
 
-# Tests (three independent suites, 191 passing as of this build):
-.venv/bin/python -m pytest backend/tests/ -q      # 139 -- API, RBAC, workflow
+# Review the candidate, then publish it (named reviewer and reason required;
+# refused if any model file changed since training; recorded in the audit log).
+# Promoting an earlier run is the model rollback.
+.venv/bin/python scripts/promote_run.py --list
+.venv/bin/python scripts/promote_run.py --run <run_id> --by "<your name>" --reason "<why>"
+
+# One-off repair for databases imported before v0.10.0 (DF-12): series keyed
+# "store0/product38" from the sample beside "0/38" from the bulk file.
+# Dry run first; --apply makes the change; stops with nothing changed on a conflict.
+.venv/bin/python scripts/repair_duplicate_series.py
+.venv/bin/python scripts/repair_duplicate_series.py --apply
+
+# Daily checks (exit 0 OK, 1 warning, 2 alert) and backups: see docs/RUNBOOK.md.
+.venv/bin/python scripts/monitor.py
+.venv/bin/python scripts/backup.py --out backups
+
+# Step 9 validation reports (data correctness and model evaluation):
+.venv/bin/python scripts/validate_data.py
+.venv/bin/python scripts/evaluate_models.py
+
+# Tests (three independent suites, 208 passing as of v0.10.0):
+.venv/bin/python -m pytest backend/tests/ -q      # 156 -- API, RBAC, workflow, order calculation
 .venv/bin/python -m pytest ml/tests/ -q            # 34  -- features, baselines, experiment,
                                                     #        LightGBM/NHITS, real
                                                     #        disclosed-sample fixture

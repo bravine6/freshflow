@@ -1,8 +1,10 @@
 """Step 5 S4 "Experiments and model registry". POST /model-versions/assess is the cheap
 bookkeeping check (Task #9's register_candidates), not the heavy CMP-06 training step --
-see registry.py's module docstring. These tests assert the real, currently-honest
-outcome (every candidate/track combination INELIGIBLE, for two distinct, correct
-reasons) rather than a placeholder or guessed result.
+see registry.py's module docstring. These tests assert invariants that hold in ANY
+honest database state (Step 9 defect DF-14: they used to assume the build workspace's
+untrained 4-row state and failed on a database with a trained run): an eligible version
+always has a reloadable artefact, an ineligible one always has a specific reason, and
+track A is never eligible in this build.
 """
 from __future__ import annotations
 
@@ -35,14 +37,11 @@ def test_assess_reports_the_real_per_track_eligibility_reasons(client, ds_header
     body = resp.json()
     tracks = {te["track"]: te for te in body["track_eligibility"]}
     assert set(tracks) == EXPECTED_TRACKS
-    # Real, currently-true facts about the one real series on file (store0/product38):
-    # only 2 contiguous observed days against a 77-day EXP-001 minimum, and zero
-    # availability_observation rows at all -- two different, specific, correct reasons,
-    # not one generic "ineligible" message reused for both tracks.
-    assert tracks["S"]["eligible"] is False
-    assert "insufficient_history" in tracks["S"]["reason"]
+    # Whatever the data, each track carries its own specific reason, never a generic one.
+    if not tracks["S"]["eligible"]:
+        assert tracks["S"]["reason"].startswith(("insufficient_history", "no_real_series", "no_series")), tracks["S"]["reason"]
     assert tracks["A"]["eligible"] is False
-    assert "no_availability_data" in tracks["A"]["reason"]
+    assert tracks["A"]["reason"].startswith(("no_availability_data", "target_not_built")), tracks["A"]["reason"]
 
 
 def test_all_registered_candidates_cover_the_full_exp001_grid(client, ds_headers):
@@ -51,12 +50,14 @@ def test_all_registered_candidates_cover_the_full_exp001_grid(client, ds_headers
     seen = {(v["candidate_code"], v["track"]) for v in versions}
     assert seen == {(c, t) for c in EXPECTED_CANDIDATES for t in EXPECTED_TRACKS}
     for v in versions:
-        # No candidate may be silently marked eligible/trained without a real, reloadable
-        # artefact -- given the real data gap, every one of these must currently be
-        # ineligible with a real reason attached, never a fabricated pass.
-        assert v["eligibility_status"] == "ineligible"
-        assert v["ineligibility_reason"]
-        assert v["artefact_uri"] is None
+        # Never marked eligible without a saved, reload-checked artefact; never ineligible
+        # without a specific reason; track A is not trainable in this build.
+        if v["eligibility_status"] == "eligible":
+            assert v["artefact_uri"], v
+            assert v["track"] == "S"
+        else:
+            assert v["ineligibility_reason"], v
+            assert v["artefact_uri"] is None
 
 
 def test_get_single_model_version_round_trips(client, ds_headers):

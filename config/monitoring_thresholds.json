@@ -1,0 +1,15 @@
+{
+  "_status": "PROPOSED limits, not yet agreed with a pilot retailer. Step 10 requires alert limits to come from the pilot's agreed limits and evidence; replace each value when that agreement exists and record who agreed it.",
+  "mode": "research",
+  "_mode_note": "research: the public dataset is static, so data-age checks are reported, not alerted. pilot: data-age checks alert.",
+  "max_data_age_days": 1,
+  "max_import_age_days": 1,
+  "max_failed_imports_last_7_days": 0,
+  "max_rejected_row_share": 0.01,
+  "max_served_run_age_days": 28,
+  "max_abs_bias_normalised": 0.15,
+  "min_interval_coverage_80": 0.70,
+  "drift_relative_change": 0.5,
+  "max_drifted_series_share": 0.2,
+  "max_unknown_products": 0
+}

@@ -64,15 +64,29 @@ role_exists() {
 
 if ! role_exists "$OWNER_ROLE"; then
   psql -v ON_ERROR_STOP=1 -c "CREATE ROLE \"${OWNER_ROLE}\" LOGIN PASSWORD '${OWNER_PASSWORD}'"
+else
+  GENERATED_OWNER_PW=0  # existing role: its password was not changed, so print nothing
 fi
 if ! role_exists "$APP_ROLE"; then
   psql -v ON_ERROR_STOP=1 -c "CREATE ROLE \"${APP_ROLE}\" LOGIN PASSWORD '${APP_PASSWORD}'"
+else
+  GENERATED_APP_PW=0
 fi
 if ! role_exists "$AUTHRESOLVER_ROLE"; then
   psql -v ON_ERROR_STOP=1 -c "CREATE ROLE \"${AUTHRESOLVER_ROLE}\" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS"
 fi
 
 psql -v ON_ERROR_STOP=1 -c "GRANT \"${AUTHRESOLVER_ROLE}\" TO \"${OWNER_ROLE}\""
+
+# Backup role (Step 10): FORCE ROW LEVEL SECURITY binds the owner too, so pg_dump needs a
+# read-only role that bypasses it. Read rights only (pg_read_all_data), no writes.
+BACKUP_ROLE="${FRESHFLOW_BACKUP_ROLE:-freshflow_backup}"
+if ! role_exists "$BACKUP_ROLE"; then
+  BACKUP_PASSWORD="${FRESHFLOW_BACKUP_PASSWORD:-$(openssl rand -base64 24)}"
+  psql -v ON_ERROR_STOP=1 -c "CREATE ROLE \"${BACKUP_ROLE}\" LOGIN BYPASSRLS PASSWORD '${BACKUP_PASSWORD}'"
+  [ -z "${FRESHFLOW_BACKUP_PASSWORD:-}" ] && echo "Generated ${BACKUP_ROLE} password (not stored anywhere else -- save it now): ${BACKUP_PASSWORD}"
+fi
+psql -v ON_ERROR_STOP=1 -c "GRANT pg_read_all_data TO \"${BACKUP_ROLE}\""
 
 # CREATE DATABASE cannot run inside a transaction/DO block, so it is guarded
 # from the shell side instead.

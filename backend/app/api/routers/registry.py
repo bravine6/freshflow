@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import Principal, require_data_science
 from app.core.db import get_db
 from sqlalchemy import func
+from sqlalchemy.orm import aliased
 
 from app.models.observations_forecasting import ModelEvaluation, ModelVersion
 from app.schemas.registry import ModelEvaluationOut, ModelVersionOut, RegisterCandidatesResponse, TrackEligibilityOut
@@ -58,16 +59,19 @@ def assess_and_register_candidates(principal: Principal = Depends(require_data_s
 
 @router.get("/model-evaluations", response_model=list[ModelEvaluationOut])
 def list_latest_model_evaluations(principal: Principal = Depends(require_data_science), db: Session = Depends(get_db)) -> list[ModelEvaluationOut]:
-    """Evaluations from each model version's most recent training run only (a run writes
-    all its rows with one executed_at), so re-training never mixes old and new scores."""
-    latest = (
-        select(ModelEvaluation.model_version_id, func.max(ModelEvaluation.executed_at).label("at"))
-        .where(ModelEvaluation.organisation_id == principal.organisation_id)
-        .group_by(ModelEvaluation.model_version_id).subquery()
+    """Evaluations of the run each model version currently serves (the run its headline
+    evaluation_id belongs to; a run writes all its rows with one executed_at). After a
+    rollback this shows the rolled-back-to run's scores, not the newest run's."""
+    headline = aliased(ModelEvaluation)
+    served = (
+        select(ModelVersion.entity_id.label("mv"), headline.executed_at.label("at"))
+        .join(headline, headline.entity_id == ModelVersion.evaluation_id)
+        .where(ModelVersion.organisation_id == principal.organisation_id)
+        .subquery()
     )
     rows = db.execute(
         select(ModelEvaluation).join(
-            latest, (ModelEvaluation.model_version_id == latest.c.model_version_id) & (ModelEvaluation.executed_at == latest.c.at)
+            served, (ModelEvaluation.model_version_id == served.c.mv) & (ModelEvaluation.executed_at == served.c.at)
         ).order_by(ModelEvaluation.split_name, ModelEvaluation.cohort)
     ).scalars().all()
     return [ModelEvaluationOut.model_validate(r) for r in rows]

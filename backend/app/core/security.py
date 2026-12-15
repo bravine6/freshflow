@@ -21,6 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit
+from app.core.config import get_settings
 from app.core.db import get_db, set_tenant_scope
 from app.models.enums import RoleCode
 
@@ -44,6 +45,11 @@ def get_current_principal(
     db: Session = Depends(get_db),
     x_demo_user: str | None = Header(default=None, alias="X-Demo-User"),
 ) -> Principal:
+    if get_settings().freshflow_env == "production":
+        # The demo header is a development stand-in (ADR-004 open). It must never resolve
+        # identities in production, whatever the request carries.
+        raise HTTPException(status_code=503, detail="No identity provider is configured for production (ADR-004 open); "
+                                                    "the X-Demo-User stand-in is disabled in this environment.")
     if not x_demo_user:
         record_audit(db, organisation_id=None, actor_user_id=None, action_code="auth.resolve",
                      target_entity_type="user_account", target_entity_id=None, decision="denied",
