@@ -1,4 +1,8 @@
-"""Minimal local-dev identity.
+"""Principal resolution for local development and password-protected R0 staging.
+
+Staging identity is supplied only by core/staging_auth.py after individual password
+verification. X-Demo-User is ignored in that mode; the existing role/RLS checks still
+apply. The local development mode below retains the disclosed demo header.
 
 Step 5 leaves the OIDC identity provider unselected (ADR open). Rather than overclaim a
 production SSO integration this build cannot actually wire up, local/dev identity works
@@ -16,7 +20,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -42,14 +46,12 @@ DATA_SCIENCE_ROLES = {RoleCode.DATA_SCIENTIST, RoleCode.ADMIN}
 
 
 def get_current_principal(
+    request: Request,
     db: Session = Depends(get_db),
     x_demo_user: str | None = Header(default=None, alias="X-Demo-User"),
 ) -> Principal:
-    if get_settings().freshflow_env == "production":
-        # The demo header is a development stand-in (ADR-004 open). It must never resolve
-        # identities in production, whatever the request carries.
-        raise HTTPException(status_code=503, detail="No identity provider is configured for production (ADR-004 open); "
-                                                    "the X-Demo-User stand-in is disabled in this environment.")
+    if get_settings().freshflow_env == "staging":
+        x_demo_user = getattr(request.state, "authenticated_subject", None)
     if not x_demo_user:
         record_audit(db, organisation_id=None, actor_user_id=None, action_code="auth.resolve",
                      target_entity_type="user_account", target_entity_id=None, decision="denied",
@@ -80,7 +82,7 @@ def get_current_principal(
                      after_state={"reason": f"no active role_grant for X-Demo-User={x_demo_user!r}"})
         db.commit()
         raise HTTPException(status_code=401, detail=f"Unknown or unauthorised demo user {x_demo_user!r}. "
-                                                      "Run scripts/seed_dev_identity.py.")
+                                                      "Ask the workspace administrator to provision access.")
 
     # row.role comes back as the raw Postgres enum label via the resolve_principal()
     # function, which (like every native enum in this schema) stores the Python member's

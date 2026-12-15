@@ -8,13 +8,14 @@ values out. That is deliberate, not a simplification -- it is what makes the ord
 policy's actual decision logic independently unit-testable with synthetic numeric
 fixtures (tests/test_ordering_policy.py) that verify the ALGORITHM is correct, never a
 claim about a real retailer's stock or orders (none exist in this deployment -- EVD-002).
-The DB-aware code that would feed real StockLot/SupplierProductTerm/ForecastValue rows
-into these functions lives in recommendation_workflow.py, gated by a real readiness
-check that is always unmet here.
+The physical-unit DB assembler is pending. recommendation_workflow.py refuses to create
+an empty reviewable basket, and R1 remains blocked until real retailer contracts and
+workflow acceptance exist.
 """
 from __future__ import annotations
 
 import math
+from decimal import Decimal, ROUND_CEILING
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -53,13 +54,17 @@ def project_fefo_availability(
     much stays usable at the horizon, how much expires unconsumed, how much demand the
     on-hand lots could not cover (this function only projects existing lots -- it never
     invents stock to meet demand)."""
-    if daily_demand < 0:
+    if not math.isfinite(daily_demand) or daily_demand < 0:
         raise ValueError("daily_demand must be >= 0")
     if horizon_end < as_of:
         raise ValueError("horizon_end must not be before as_of")
+    if len({lot.lot_id for lot in lots}) != len(lots):
+        raise ValueError("duplicate lot_id: quantities must not be overwritten")
     for lot in lots:
-        if lot.quantity < 0:
+        if not math.isfinite(lot.quantity) or lot.quantity < 0:
             raise ValueError(f"lot {lot.lot_id} has a negative quantity")
+        if lot.quantity > 0 and lot.usable_until is None:
+            raise ValueError(f"unknown freshness for lot {lot.lot_id}")
 
     fefo_order = sorted(lots, key=lambda l: (l.usable_until is None, l.usable_until))
     lot_ids = [lot.lot_id for lot in fefo_order]
@@ -124,18 +129,22 @@ def round_to_case_pack(raw_quantity: float, pack_size: float, minimum_order_qty:
     again to the supplier's minimum order quantity if that is still higher (FR-015/
     FR-019). Never rounds down below what was actually needed -- under-ordering to fit a
     pack size would silently create its own stockout risk."""
-    if pack_size <= 0:
+    if not math.isfinite(pack_size) or pack_size <= 0:
         raise ValueError("pack_size must be > 0")
-    if raw_quantity < 0:
+    if not math.isfinite(raw_quantity) or raw_quantity < 0:
         raise ValueError("raw_quantity must be >= 0")
+    if minimum_order_qty is not None and (not math.isfinite(minimum_order_qty) or minimum_order_qty < 0):
+        raise ValueError("minimum_order_qty must be finite and >= 0")
     if raw_quantity == 0:
         return CasePackResult(ordered_quantity=0.0, pack_count=0, raised_to_minimum=False)
 
-    pack_count = math.ceil(round(raw_quantity / pack_size, 9))
+    # Decimal preserves a positive need however small relative to the pack. Rounding
+    # the ratio to nine places previously turned positive requirements into zero.
+    pack_count = int((Decimal(str(raw_quantity)) / Decimal(str(pack_size))).to_integral_value(rounding=ROUND_CEILING))
     ordered_quantity = pack_count * pack_size
     raised_to_minimum = False
     if minimum_order_qty is not None and ordered_quantity < minimum_order_qty:
-        pack_count = math.ceil(round(minimum_order_qty / pack_size, 9))
+        pack_count = int((Decimal(str(minimum_order_qty)) / Decimal(str(pack_size))).to_integral_value(rounding=ROUND_CEILING))
         ordered_quantity = pack_count * pack_size
         raised_to_minimum = True
     return CasePackResult(ordered_quantity=ordered_quantity, pack_count=pack_count, raised_to_minimum=raised_to_minimum)
@@ -168,6 +177,11 @@ def check_budget_and_capacity_feasibility(
     "surface infeasible combinations for review" -- this function only detects and
     reports infeasibility; it never silently drops or shrinks a line to force the total
     to fit, and it never treats an unconfirmed price or capacity figure as zero."""
+    values = [budget_limit, capacity_limit]
+    for line in lines:
+        values.extend([line.quantity, line.unit_price, line.capacity_units])
+    if any(v is not None and (not math.isfinite(v) or v < 0) for v in values):
+        raise ValueError("quantities, prices and limits must be finite and non-negative")
     unpriced = [l.line_ref for l in lines if l.unit_price is None]
     total_cost = None if unpriced else sum(l.quantity * l.unit_price for l in lines)  # type: ignore[operator]
 
@@ -259,6 +273,15 @@ def compute_order_requirement(
     missing, or any lot or receipt has an unknown usable date (Step 6: an unknown
     freshness boundary is never assumed)."""
     reasons: list[str] = []
+    if len({l.lot_id for l in lots}) != len(lots) or len({r.receipt_id for r in incoming}) != len(incoming):
+        reasons.append("duplicate_identity: a lot or incoming receipt is listed more than once")
+    quantities = [*(l.quantity for l in lots), *(r.quantity for r in incoming), pack_size]
+    if minimum_order_qty is not None:
+        quantities.append(minimum_order_qty)
+    if any(not math.isfinite(q) or q < 0 for q in quantities) or pack_size <= 0:
+        reasons.append("invalid_quantity: quantities must be finite and non-negative; pack size positive")
+    if max_forecast_age_days < 0:
+        reasons.append("invalid_forecast_age: age limit must not be negative")
     if forecast is None:
         reasons.append("no_model: no valid forecast for this item")
     else:
@@ -266,6 +289,10 @@ def compute_order_requirement(
             reasons.append(f"unit_mismatch: forecast in '{forecast.unit}', stock in '{stock_unit}'")
         if (as_of - forecast.issued_for).days > max_forecast_age_days:
             reasons.append(f"stale_input: forecast issued for {forecast.issued_for}, older than {max_forecast_age_days} day(s) at {as_of}")
+        if forecast.issued_for > as_of:
+            reasons.append("future_input: the forecast was issued after the decision date")
+        if any(not math.isfinite(v) or v < 0 for v in forecast.daily.values()):
+            reasons.append("invalid_forecast: demand must be finite and non-negative")
         missing = [as_of + timedelta(days=i) for i in range((coverage_end - as_of).days)
                    if as_of + timedelta(days=i) not in forecast.daily]
         if missing:
@@ -280,7 +307,7 @@ def compute_order_requirement(
     if reasons:
         return OrderRequirement("blocked", tuple(reasons), None, None, None, None, None, ())
 
-    stock: dict[str, list] = {l.lot_id: [l.quantity, l.usable_until] for l in lots}
+    stock: dict[tuple[str, str], list] = {("lot", l.lot_id): [l.quantity, l.usable_until] for l in lots}
     pending = sorted(incoming, key=lambda r: r.arrival_date)
     counted: list[str] = []
     lead_shortfall = 0.0
@@ -289,7 +316,7 @@ def compute_order_requirement(
     while day < coverage_end:
         for r in pending:
             if r.arrival_date == day:
-                stock[f"incoming:{r.receipt_id}"] = [r.quantity, r.usable_until]
+                stock[("incoming", r.receipt_id)] = [r.quantity, r.usable_until]
                 counted.append(r.receipt_id)
         for entry in stock.values():
             if entry[1] < day:  # past its last usable day
@@ -316,6 +343,10 @@ def compute_order_requirement(
     if lead_shortfall > 0:
         flags.append(f"lead_time_shortfall: {lead_shortfall:g} of demand before delivery cannot be met by stock on hand or due")
     pack = round_to_case_pack(coverage_shortfall, pack_size, minimum_order_qty)
+    if pack.ordered_quantity > 0 and (new_lot_usable_days is None or new_lot_usable_days <= 0):
+        return OrderRequirement("blocked", ("unknown_freshness: usable life of the new delivery is unconfirmed",), None, None, None, lead_shortfall, None, tuple(counted))
+    if pack.ordered_quantity > 0 and delivery_date + timedelta(days=new_lot_usable_days) < coverage_end:
+        return OrderRequirement("blocked", ("freshness_window: a single delivery cannot cover this period within its usable life",), None, None, None, lead_shortfall, None, tuple(counted))
     waste = None
     if pack.ordered_quantity > 0 and new_lot_usable_days is not None:
         expires = delivery_date + timedelta(days=new_lot_usable_days)

@@ -100,6 +100,16 @@ def test_bulk_trigger_runs_in_the_background_and_ends_in_a_real_honest_failure(c
         raise requests.exceptions.ProxyError("simulated: huggingface.co unreachable (test)")
 
     monkeypatch.setattr(importer.requests, "get", blocked)
+    # A genuine file may already be on disk even when this isolated test database
+    # says NOT_RETRIEVED. Stub retrieval itself so the failure test can never import it.
+    from app.api.routers import sources
+    from app.models.enums import RetrievalStatus
+    def retrieval_failed(db, source_file, settings):
+        source_file.retrieval_status = RetrievalStatus.RETRIEVAL_FAILED
+        source_file.retrieval_failure_reason = "ProxyError: simulated unreachable source (test)"
+        db.flush()
+        return source_file
+    monkeypatch.setattr(sources, "attempt_retrieve_bulk_file", retrieval_failed)
     sha256, sf_id, org_id = train_file["sha256"], train_file["entity_id"], _organisation_id(ds_headers)
 
     idempotency_key = f"bulk-{sha256}"

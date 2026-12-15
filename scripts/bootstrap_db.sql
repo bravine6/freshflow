@@ -3,7 +3,7 @@
 -- why each role exists), runnable anywhere psql runs, including Windows
 -- PowerShell. Run once as a Postgres superuser, choosing your own passwords:
 --
---   psql -U postgres -v owner_pw=CHOOSE_ONE -v app_pw=CHOOSE_ANOTHER -v backup_pw=CHOOSE_A_THIRD -f scripts/bootstrap_db.sql
+--   psql -U postgres -v owner_pw=CHOOSE_ONE -v app_pw=CHOOSE_ANOTHER -f scripts/bootstrap_db.sql
 --
 -- Safe to re-run: existing roles and the existing database are left alone
 -- (their passwords are not changed).
@@ -32,21 +32,22 @@ WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'freshflow_authresolver')
 
 GRANT freshflow_authresolver TO freshflow_owner;
 
--- Backups (added in Step 10): every tenant table uses FORCE ROW LEVEL SECURITY, which
--- binds the owner too, so pg_dump as freshflow_owner fails. freshflow_backup can read
--- everything and nothing else (BYPASSRLS + pg_read_all_data; no write rights).
+-- Preserve the Step 10 read-only backup account; never use it for runtime writes.
 \if :{?backup_pw}
 SELECT format('CREATE ROLE freshflow_backup LOGIN BYPASSRLS PASSWORD %L', :'backup_pw')
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'freshflow_backup') \gexec
 GRANT pg_read_all_data TO freshflow_backup;
-\else
-  \echo 'No -v backup_pw=...: backup role not created (scripts/backup.py needs it; re-run with it any time).'
 \endif
 
-SELECT 'CREATE DATABASE freshflow OWNER freshflow_owner'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'freshflow') \gexec
+\if :{?database_name}
+\else
+  \set database_name freshflow
+\endif
 
-\c freshflow
+SELECT format('CREATE DATABASE %I OWNER freshflow_owner', :'database_name')
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'database_name') \gexec
+
+\c :database_name
 GRANT USAGE ON SCHEMA public TO freshflow_app;
 GRANT USAGE, CREATE ON SCHEMA public TO freshflow_authresolver;
 

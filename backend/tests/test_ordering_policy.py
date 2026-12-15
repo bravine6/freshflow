@@ -23,15 +23,11 @@ from app.services.ordering_policy import (
 # ---- FEFO projection ----
 
 
-def test_fefo_single_lot_no_expiry_boundary_known():
+def test_fefo_unknown_freshness_blocks_quantity_projection():
     # 100 on hand, 10/day for 7 days (Jan1..Jan7) = 70 consumed, 30 left at the Jan8 horizon.
     lots = [StockLotSnapshot("A", 100.0, None)]
-    result = project_fefo_availability(lots, daily_demand=10, as_of=date(2026, 1, 1), horizon_end=date(2026, 1, 8))
-    assert result.consumed_by_demand == 70
-    assert result.usable_at_horizon == 30
-    assert result.expired_unconsumed == 0
-    assert result.unmet_demand == 0
-    assert result.lots_drawn_from == ["A"]
+    with pytest.raises(ValueError, match="unknown freshness"):
+        project_fefo_availability(lots, daily_demand=10, as_of=date(2026, 1, 1), horizon_end=date(2026, 1, 8))
 
 
 def test_fefo_draws_soonest_expiring_lot_first_and_tracks_the_loss_when_it_expires_unconsumed():
@@ -64,7 +60,7 @@ def test_fefo_draws_soonest_expiring_lot_first_and_tracks_the_loss_when_it_expir
 def test_fefo_reports_unmet_demand_rather_than_inventing_stock_to_cover_it():
     # Only 15 on hand; demand is 10/day for 3 days (30 total demanded). The function must
     # report the shortfall, never fabricate stock to make the numbers balance.
-    lots = [StockLotSnapshot("A", 15.0, None)]
+    lots = [StockLotSnapshot("A", 15.0, date(2026, 1, 10))]
     result = project_fefo_availability(lots, daily_demand=10, as_of=date(2026, 1, 1), horizon_end=date(2026, 1, 4))
     assert result.consumed_by_demand == 15
     assert result.usable_at_horizon == 0
@@ -73,7 +69,7 @@ def test_fefo_reports_unmet_demand_rather_than_inventing_stock_to_cover_it():
 
 
 def test_fefo_an_already_fully_expired_lot_as_of_the_start_date_never_gets_drawn_from():
-    lots = [StockLotSnapshot("stale", 40.0, date(2025, 12, 1)), StockLotSnapshot("fresh", 40.0, None)]
+    lots = [StockLotSnapshot("stale", 40.0, date(2025, 12, 1)), StockLotSnapshot("fresh", 40.0, date(2026, 1, 10))]
     result = project_fefo_availability(lots, daily_demand=10, as_of=date(2026, 1, 1), horizon_end=date(2026, 1, 3))
     assert "stale" not in result.lots_drawn_from
     assert result.expired_unconsumed == 40

@@ -14,8 +14,9 @@
    --by and --reason) publishes it.
 
 Track A is never trained in this build (its target needs hourly sales, which are not
-mapped). Re-running is safe: a new run directory is written and the S versions are
-updated to the latest run.
+mapped). Re-running creates new run directories and model-version identities. Earlier
+forecasts retain their original artefacts. Training does not move the manual publication
+choice; scripts/publish_model.py handles reviewed R0 publication and rollback.
 """
 from __future__ import annotations
 

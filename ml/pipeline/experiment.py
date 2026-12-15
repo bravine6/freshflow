@@ -277,7 +277,17 @@ def evaluate(preds: pd.DataFrame, actuals: pd.DataFrame, in_stock: dict[tuple[st
     only days with no recorded stockout hour -- the eligible observed outcomes, because on a
     stockout day observed sales understate demand. Point metrics use q50; pinball and
     80% interval coverage only exist for candidates that produce quantiles."""
-    merged = preds.merge(actuals, on=["series_key", "origin", "target_date"], how="inner")
+    keys = ["series_key", "origin", "target_date"]
+    if preds.duplicated(keys).any() or actuals.duplicated(keys).any():
+        raise ValueError("duplicate evaluation keys")
+    merged = preds.merge(actuals, on=keys, how="outer", validate="one_to_one", indicator=True)
+    if not (merged["_merge"] == "both").all():
+        raise ValueError("prediction/actual key mismatch: evaluation must use exactly the same observations")
+    if not np.isfinite(merged[["q50", "actual"]].to_numpy(float)).all():
+        raise ValueError("evaluation contains non-finite point predictions or targets")
+    for column in ("q10", "q90"):
+        if merged[column].notna().any() and (not merged[column].notna().all() or not np.isfinite(merged[column].to_numpy(float)).all()):
+            raise ValueError("partial or non-finite quantile predictions")
     out: dict[str, dict] = {}
     cohorts = {"all_days": merged}
     if in_stock is not None:

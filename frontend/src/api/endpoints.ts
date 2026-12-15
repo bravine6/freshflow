@@ -27,8 +27,8 @@ export const sources = {
   getImportBatch: (u: string, id: string) => api(u).get<ImportBatchOut>(`/import-batches/${id}`),
   getRejections: (u: string, id: string) => api(u).get<ImportRejectionOut[]>(`/import-batches/${id}/rejections`),
   triggerDisclosedSample: (u: string) => api(u).post<ImportBatchOut>('/import-batches/disclosed-sample'),
-  triggerBulkImport: (u: string, sourceFileId: string) =>
-    api(u).post<TriggerBulkImportResponse>(`/source-files/${sourceFileId}/retrieve-and-import`),
+  triggerBulkImport: (u: string, sourceFileId: string, retry = false) =>
+    api(u).post<TriggerBulkImportResponse>(`/source-files/${sourceFileId}/retrieve-and-import${retry ? '?retry=true' : ''}`),
 }
 
 export const series = {

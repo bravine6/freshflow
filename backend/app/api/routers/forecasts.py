@@ -52,7 +52,8 @@ def get_forecast_values(
     stmt = select(ForecastValue).where(ForecastValue.organisation_id == principal.organisation_id, ForecastValue.forecast_run_id == run_id)
     if series_id is not None:
         stmt = stmt.where(ForecastValue.series_id == series_id)
-    rows = db.execute(stmt.order_by(ForecastValue.target_date.asc(), ForecastValue.quantile.asc())).scalars().all()
+    rows = db.execute(stmt.order_by(ForecastValue.target_date.asc(), ForecastValue.quantile.asc(),
+                                   ForecastValue.series_id.asc(), ForecastValue.entity_id.asc())).scalars().all()
     return [ForecastValueOut.model_validate(r) for r in rows]
 
 
@@ -60,12 +61,14 @@ def get_forecast_values(
 def request_forecast(
     body: RequestForecastRequest, principal: Principal = Depends(require_data_science), db: Session = Depends(get_db),
 ) -> ForecastRunOut:
-    model_version = db.execute(
-        select(ModelVersion).where(
+    statement = select(ModelVersion).where(
             ModelVersion.organisation_id == principal.organisation_id,
             ModelVersion.candidate_code == body.candidate_code, ModelVersion.track == body.track,
         )
-    ).scalars().first()
+    if body.model_version_id is not None:
+        statement = statement.where(ModelVersion.entity_id == body.model_version_id)
+    model_version = db.execute(statement.order_by(ModelVersion.promoted_by_user_id.is_not(None).desc(),
+                                                  ModelVersion.registered_at.desc(), ModelVersion.entity_id)).scalars().first()
     if model_version is None:
         raise HTTPException(
             status_code=404,

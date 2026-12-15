@@ -117,8 +117,8 @@ function FileAccountingCard({ file, batch }: { file: SourceFileOut; batch: Impor
         </div>
       </dl>
       <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-xs">
-        <Button variant="secondary" onClick={() => run(file.entity_id)} disabled={loading}>
-          {loading ? 'Retrieving…' : 'Retrieve & import (bulk, real network call)'}
+        <Button variant="secondary" onClick={() => run(file.entity_id, batch?.status === 'failed')} disabled={loading}>
+          {loading ? 'Requesting import…' : batch?.status === 'failed' ? 'Retry failed import' : 'Import source file'}
         </Button>
         {!isDisclosedKey && (
           <Button variant="secondary" onClick={() => disclosedRun.run()} disabled={disclosedRun.loading}>

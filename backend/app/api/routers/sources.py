@@ -108,6 +108,7 @@ def _run_bulk_import_job(organisation_id: uuid.UUID, source_file_id: uuid.UUID) 
 @router.post("/source-files/{source_file_id}/retrieve-and-import", response_model=TriggerBulkImportResponse, status_code=202)
 def trigger_bulk_import(
     source_file_id: uuid.UUID, background_tasks: BackgroundTasks,
+    retry: bool = False,
     principal: Principal = Depends(require_data_science), db: Session = Depends(get_db),
 ) -> TriggerBulkImportResponse:
     """The real bulk path (up to W0_MAX_ROWS=1,000,000 rows). Heavy (network + volume), so
@@ -126,6 +127,11 @@ def trigger_bulk_import(
         select(ImportBatch).where(ImportBatch.organisation_id == principal.organisation_id, ImportBatch.idempotency_key == idempotency_key)
     ).scalars().first()
     if existing is not None:
+        if retry and existing.status == ImportProcessingStatus.FAILED:
+            existing.status = ImportProcessingStatus.QUEUED
+            existing.failure_reason = None
+            existing.finished_at = None
+            db.flush()
         # Real replay, not a fabricated reference: reusing exactly the idempotency key
         # attempt_bulk_ingest itself would compute, so there is only ever one job per file.
         batch_id, status = existing.entity_id, existing.status
@@ -143,7 +149,12 @@ def trigger_bulk_import(
         db.flush()
         batch_id, status = new_batch.entity_id, new_batch.status  # also captured before commit
         db.commit()  # must be visible to the background task's own session before it runs
-        background_tasks.add_task(_run_bulk_import_job, principal.organisation_id, source_file_id)
+        if get_settings().freshflow_env != "staging":
+            background_tasks.add_task(_run_bulk_import_job, principal.organisation_id, source_file_id)
         message = f"retrieval+import for {filename} queued in the background; poll GET /import-batches/{{id}} for status"
 
+    if get_settings().freshflow_env == "staging":
+        message = "Import reference persisted. The localhost staging worker must be running; failed imports need an explicit retry=true request."
+    elif retry and existing is not None and status == ImportProcessingStatus.QUEUED:
+        background_tasks.add_task(_run_bulk_import_job, principal.organisation_id, source_file_id)
     return TriggerBulkImportResponse(import_batch_id=batch_id, status=status, message=message)

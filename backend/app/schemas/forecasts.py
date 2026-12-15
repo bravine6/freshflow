@@ -9,6 +9,7 @@ from app.models.enums import ForecastValidityStatus
 
 
 class RequestForecastRequest(BaseModel):
+    model_version_id: uuid.UUID | None = None
     candidate_code: str  # "M-01".."M-04"
     track: str  # "S" or "A"
     origin_date: date | None = None  # defaults to the day after the latest real observation

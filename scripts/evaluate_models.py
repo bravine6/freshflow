@@ -8,7 +8,7 @@ from the database, checks both against the run's manifests, re-predicts every ro
 origin (3 dev, 2 calibration) and the final 14-day holdout, checks the holdout
 predictions equal the ones the run saved, then reports:
   - every model on the SAME observations, per split, labelled by what is measured:
-      known-availability days (no stockout hour) = errors against demand-equal sales;
+      known-availability days = observed-sales errors conditional on source stock flags;
       all days = errors against observed sales (stockout days understate demand);
   - error by horizon day, by rolling origin, by store, by product category (when the
     source file is on disk), by sales-volume and stockout-frequency tercile;
@@ -122,7 +122,12 @@ def main() -> None:
         "M-03": lambda o: ex.predict_m03(lgbm, series, o, h),
         "M-04": lambda o: ex.predict_m04(nhits_dir, series, o),
     }
-    splits = {"dev (rolling origins)": plan.dev_origins, "calibration (rolling origins)": plan.calibration_origins, "final test (holdout)": plan.test_origins}
+    # Final NHITS weights already used development-period targets. Replaying these
+    # weights at earlier origins does not create out-of-sample development evidence.
+    splits = {"dev retrospective rescore (not out-of-sample)": plan.dev_origins, "calibration (rolling origins)": plan.calibration_origins, "final test (holdout)": plan.test_origins}
+    rep.add("E08", "Chronology", "independent development rolling-origin validation and governing protocol review",
+            "Blocked", "models refitted using only pre-origin data; approved selection/early-stopping protocol",
+            "saved final weights cannot establish out-of-sample development scores; the implemented calibration selection differs from the Step 5 draft. Historical holdout replay is reproducibility evidence, not a new untouched trial.")
     preds = {(s, m): predict[m](o) for s, o in splits.items() for m in MODELS}
 
     # E03: the reloaded models reproduce what the run saved for the holdout
@@ -134,17 +139,29 @@ def main() -> None:
         key = ["series_key", "origin", "target_date"]
         a = saved.sort_values(key).reset_index(drop=True)
         b = now.sort_values(key).reset_index(drop=True)
-        ok = len(a) == len(b) and np.allclose(a["q50"].astype(float), b["q50"].astype(float), atol=1e-6)
+        ok = (len(a) == len(b) and a[key].astype(str).equals(b[key].astype(str)))
+        for column in ("q10", "q50", "q90"):
+            ok = ok and np.array_equal(a[column].isna(), b[column].isna()) and np.allclose(
+                a[column].astype(float), b[column].astype(float), atol=1e-6, rtol=0, equal_nan=True)
         if not ok:
             mismatched.append(m)
     rep.add("E03", "Reproducibility", "reloaded artefacts reproduce the holdout predictions the run saved", "Passed" if not mismatched else "Failed",
-            "all 4 models identical (q50, tolerance 1e-6)", "identical" if not mismatched else f"differs: {mismatched}")
+            "all keys and supported quantiles match (absolute tolerance 1e-6, rtol=0)", "identical" if not mismatched else f"differs: {mismatched}")
 
     # Join actuals and availability; keep only observations every model predicted (same rows for all).
     frames = {}
     for s, origins in splits.items():
         actual = ex.actuals_frame(series, origins, h)
-        joined = {m: preds[(s, m)].merge(actual, on=["series_key", "origin", "target_date"]) for m in MODELS}
+        joined = {}
+        for m in MODELS:
+            try:
+                ex.evaluate(preds[(s, m)], actual, in_stock)
+            except ValueError as error:
+                rep.add(f"E04-{s.split()[0]}-{m}", "Comparability", "complete identical evaluation observations",
+                        "Failed", "one prediction for every actual key", str(error))
+                rep.write()
+                return
+            joined[m] = preds[(s, m)].merge(actual, on=["series_key", "origin", "target_date"], validate="one_to_one")
         keys = set.intersection(*[set(zip(j.series_key, j.origin, j.target_date)) for j in joined.values()])
         for m, j in joined.items():
             j = j[[k in keys for k in zip(j.series_key, j.origin, j.target_date)]].copy()
@@ -161,7 +178,7 @@ def main() -> None:
     for s in splits:
         for m in MODELS:
             j = frames[(s, m)]
-            for label, sub in (("known-availability days (demand = sales)", j[j.in_stock]), ("all days, observed sales", j),
+            for label, sub in (("known-availability observed sales (source flags; subset limitations apply)", j[j.in_stock]), ("all days, observed sales", j),
                                ("stockout days, observed sales (censored)", j[~j.in_stock])):
                 rows.append({"split": s, "model": f"{m} {NAMES[m]}", "measure": label, **metrics(sub)})
     rep.tables["Accuracy by split (same observations for every model)"] = rows

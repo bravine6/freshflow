@@ -25,6 +25,9 @@ BOOTSTRAP = REPO_ROOT / "data" / "manifests" / "bootstrap_identity.json"
 
 
 def org_id() -> uuid.UUID:
+    import os
+    if os.environ.get("FRESHFLOW_ORGANISATION_ID"):
+        return uuid.UUID(os.environ["FRESHFLOW_ORGANISATION_ID"])
     if not BOOTSTRAP.exists():
         sys.exit("No organisation bootstrapped yet. Run scripts/seed_dev_identity.py first.")
     return uuid.UUID(json.loads(BOOTSTRAP.read_text())["organisation_id"])

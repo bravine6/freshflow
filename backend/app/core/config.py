@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, model_validator
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -13,14 +14,24 @@ class Settings(BaseSettings):
 
     database_url: str
     database_owner_url: str
-    database_backup_url: str | None = None  # read-only BYPASSRLS role for pg_dump (Step 10)
-    freshflow_env: str = "local"  # local | staging | production
-    # Comma-separated browser origins allowed to call the API (dev server by default).
-    freshflow_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
-    # Folder holding the built frontend (frontend/dist). When set, the API process also
-    # serves the interface, so staging runs as one process plus PostgreSQL.
-    freshflow_static_dir: str | None = None
+    database_backup_url: str | None = None
+    freshflow_env: str = "local"
     freshflow_secret_key: str
+    freshflow_accounts_file: Path | None = None
+    freshflow_static_dir: Path | None = None
+    freshflow_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    freshflow_import_max_rows: int = Field(default=1_000_000, ge=1, le=1_000_000)
+
+    @model_validator(mode="after")
+    def secure_staging(self):
+        if self.freshflow_env not in {"local", "test", "staging"}:
+            raise ValueError("supported environments: local, test, staging (R0 only)")
+        if self.freshflow_env == "staging":
+            if self.freshflow_accounts_file is None or not self.freshflow_accounts_file.is_file():
+                raise ValueError("staging requires FRESHFLOW_ACCOUNTS_FILE with individual access records")
+            if len(self.freshflow_secret_key) < 32 or "CHANGE_ME" in self.freshflow_secret_key:
+                raise ValueError("staging requires a secret key of at least 32 characters")
+        return self
 
     hf_dataset_repo: str = "Dingdong-Inc/FreshRetailNet-50K"
     hf_dataset_revision: str = "c374e85975c82816c495acfa904cc55ab14a47d3"
