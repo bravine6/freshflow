@@ -43,3 +43,7 @@ lightning_logs/
 # Trained model binaries, predictions and run logs are reproducible outputs, not source;
 # each run writes ml/artefacts/runs/<run_id>/ (see scripts/run_training.py).
 ml/artefacts/runs/
+
+# Written by every scripts/run_training.py run, so it describes the local database,
+# not the code; tracking it made git pull fail after a local run.
+ml/artefacts/manifests/exp001_execution_status.json
