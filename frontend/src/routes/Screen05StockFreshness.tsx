@@ -25,10 +25,9 @@ export function Screen05StockFreshness() {
       </div>
 
       <R1BlockedNotice
-        title="Blocked — No authorised stock count or batch freshness data connected"
-        note="GET /stock-lots and /stock-reconciliations below are real, live routes over the real stock_lot/stock_reconciliation
-          tables -- they are not stubs. There is simply no row to return yet: writing a stock count or lot here needs a real store and
-          physical count, and this deployment has recruited neither (EVD-002), so no create/update form is offered -- only the real reads."
+        title="No stock counts or batch freshness data yet"
+        note="Stock counts and batches come from a retailer's store. No retailer has joined the pilot (EVD-002), so there is nothing to
+          count yet and no entry form is offered. The tables below fill in once a store is connected."
       />
 
       <section aria-labelledby="position-heading" className="grid grid-cols-1 md:grid-cols-3 gap-gutter-md">
@@ -60,7 +59,7 @@ export function Screen05StockFreshness() {
               <span className="font-body text-body-sm text-on-surface-variant">
                 Reconciliation status:{' '}
                 <span className="font-mono">{latestReconciliation ? latestReconciliation.status : 'unreconciled'}</span>
-                {latestReconciliation === null && ' (real query, 0 stock_reconciliation rows on file)'}
+                {latestReconciliation === null && ' (no stock count on file)'}
               </span>
             )}
           </DataState>
@@ -79,8 +78,7 @@ export function Screen05StockFreshness() {
             <Table columns={['Lot ID', 'Package date', 'Meaning', 'Quantity on hand', 'Policy-estimated expiry']}>
               {data.length === 0 ? (
                 <EmptyRow colSpan={5}>
-                  Real query, real result: 0 stock_lot rows for this organisation. No batch lots or supplier-acknowledged incoming
-                  commitments are connected in R0. Exported files without supplier acknowledgement never count as confirmed incoming stock.
+                  No batches on file. An exported order file does not count as incoming stock until the supplier confirms it.
                 </EmptyRow>
               ) : (
                 data.map((lot) => (

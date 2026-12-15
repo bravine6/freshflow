@@ -142,9 +142,8 @@ export function Screen02ImportMapping() {
         <div className="flex flex-col gap-gutter-xs">
           <h1 className="font-headline text-headline-lg text-on-surface">Import mapping &amp; quality review</h1>
           <p className="font-body text-body-md text-on-surface-variant max-w-prose">
-            Verify field contracts, row reconciliation, and partition quality before publishing a calculation-ready snapshot. Buttons below call
-            the real backend; a bulk retrieval attempt will show its real outcome (this sandbox has huggingface.co network-blocked, so the honest
-            result is a real retrieval failure, not a fabricated success).
+            Check field mappings, row counts and data quality for each import before its data is used. Rejected rows are kept with their
+            reason rather than silently dropped.
           </p>
         </div>
       </div>

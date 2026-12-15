@@ -22,8 +22,8 @@ export function Screen08ApprovalExport() {
       <DataState loading={list.loading} error={list.error} data={list.data}>
         {(data) => (
           <Alert variant="error" title={`Approval and CSV export disabled (${data.evidence_id})`} icon="lock">
-            {data.reason} Export is enforced server-side as well as in the UI. Real export records on file:{' '}
-            <span className="font-mono">{data.items.length}</span>.
+            {data.reason.replace(/^r1_blocked:\s*/, '')} The server refuses export too, not just this page. Exports on file:{' '}
+            <span className="font-mono tabular-nums">{data.items.length}</span>.
           </Alert>
         )}
       </DataState>
@@ -36,9 +36,8 @@ export function Screen08ApprovalExport() {
               <span className="font-mono text-mono-sm px-gutter-xs py-gutter-xs rounded-sm bg-error-container text-on-error-container">blocked</span>
             </div>
             <p className="font-body text-body-sm text-on-surface-variant">
-              Atomically rechecks purchasing delegation, current stock/forecast freshness, cut-off <span className="font-mono">C_supplier</span>,
-              and whole-basket feasibility. (No recommendation-approval route exists yet -- approval lives on the recommendations router, see
-              Screen 07.)
+              At the moment of approval, rechecks the approver's purchasing authority, that stock and forecast are current, the supplier's order
+              cut-off, and that the whole basket is feasible. Approval itself is done on Screen 07.
             </p>
           </div>
         </article>
@@ -53,7 +52,7 @@ export function Screen08ApprovalExport() {
               Generates one immutable CSV artefact with SHA-256 hash. Stale or superseded versions cannot be exported.
             </p>
           </div>
-          <MutationActionButton label="Export order CSV (real call, real 409)" run={() => create.run()} loading={create.loading} error={create.error} />
+          <MutationActionButton label="Export order CSV" run={() => create.run()} loading={create.loading} error={create.error} />
         </article>
 
         <article className="bg-surface-container-lowest border border-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-md">
@@ -63,9 +62,8 @@ export function Screen08ApprovalExport() {
               <span className="font-mono text-mono-sm px-gutter-xs py-gutter-xs rounded-sm bg-surface-container text-on-surface-variant">not_recorded</span>
             </div>
             <p className="font-body text-body-sm text-on-surface-variant">
-              Downloading a CSV never sends an order. Buyer records actual manual submission and supplier acknowledgement separately (ENT-024).
-              A real read route exists for this (<span className="font-mono">GET /external-order-events</span>); recording a new submission event
-              is still the genuine remaining gap -- no write route exists yet in this deployment.
+              Downloading a CSV never sends an order. The buyer records the actual submission and the supplier's acknowledgement separately
+              (ENT-024). Recorded events are listed below; recording a new one from this page is not built yet.
             </p>
             <div className="flex items-center gap-gutter-xs font-body text-body-sm text-on-surface-variant">
               External order events on file:

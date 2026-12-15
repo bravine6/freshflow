@@ -26,9 +26,9 @@ export function Screen01Onboarding() {
 
       <DataState loading={releaseStatus.loading} error={releaseStatus.error} data={releaseStatus.data}>
         {(status) => (
-          <Alert variant="warning" title={`R1 operational store pilot is not yet enabled (${status.evidence_id})`}>
-            {status.r1_blocked_reason} Physical ordering, manager approval, and order export are blocked server-side in {status.release_mode}.
-            Stores provisioned: <span className="font-mono">{status.stores_provisioned}</span>.
+          <Alert variant="warning" title={`Ordering pilot (R1) not enabled: no retailer connected (${status.evidence_id})`}>
+            {status.r1_blocked_reason.replace(/^r1_blocked:\s*/, '')} Stores connected:{' '}
+            <span className="font-mono tabular-nums">{status.stores_provisioned}</span>.
           </Alert>
         )}
       </DataState>

@@ -36,7 +36,7 @@ function RequestForecastPanel({ modelVersions }: { modelVersions: ModelVersionOu
           </select>
         </div>
         <Button onClick={() => run(candidateCode, track)} disabled={loading || !candidateCode}>
-          {loading ? 'Requesting…' : 'Request forecast run (real POST /forecast-runs)'}
+          {loading ? 'Requesting…' : 'Request forecast'}
         </Button>
       </div>
       {error && (
@@ -81,7 +81,7 @@ function EvaluationTable({ versions, evaluations }: { versions: ModelVersionOut[
   return (
     <section aria-labelledby="eval-heading" className="flex flex-col gap-gutter-sm">
       <h2 id="eval-heading" className="font-headline text-headline-md text-on-surface">
-        Measured accuracy (FR-013, real model_evaluation rows)
+        Measured accuracy (FR-013)
       </h2>
       <p className="font-body text-body-sm text-on-surface-variant max-w-prose">
         Scores from the latest training run, on the normalised sales scale. <strong>in_stock_days</strong> counts only days with no recorded
@@ -247,7 +247,7 @@ export function Screen04Forecasts() {
             <section aria-labelledby="baseline-heading" className="flex flex-col gap-gutter-sm">
               <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
                 <h2 id="baseline-heading" className="font-headline text-headline-md text-on-surface">
-                  Baseline vs candidate comparison (FR-013, real EXP-001 registry state)
+                  Models and their status (FR-013)
                 </h2>
                 <span className="font-mono text-mono-sm text-on-surface-variant">All 4 candidates × 2 tracks (S = observed, A = availability-adjusted)</span>
               </div>

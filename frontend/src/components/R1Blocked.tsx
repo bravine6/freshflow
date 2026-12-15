@@ -20,7 +20,7 @@ export function R1BlockedNotice({ title, note }: { title: string; note?: string 
       {(s) => (
         <div className="flex flex-col gap-gutter-sm">
           <Alert variant="error" title={title}>
-            {s.r1_blocked_reason} ({s.evidence_id}).
+            {s.r1_blocked_reason.replace(/^r1_blocked:\s*/, '')}
           </Alert>
           <div className="border border-outline-variant rounded-md overflow-hidden">
             {s.readiness.map((check) => (

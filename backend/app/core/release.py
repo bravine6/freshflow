@@ -19,11 +19,10 @@ from app.models.retailer_masters import BusinessSettingVersion, Store, Supplier,
 from app.models.stock import StockReconciliation
 
 R1_BLOCKED_REASON = (
-    "r1_blocked: no retailer has been recruited for this deployment (EVD-002: 'Confirmed: No retailer "
-    "currently participating'). R1 operational purchasing -- recommendations, override, approval and "
-    "export -- requires a recruited retailer with a provisioned store, supplier terms and reconciled "
-    "stock, none of which exist yet. This deployment can only serve R0: public-data (FreshRetailNet-50K) "
-    "research forecast review."
+    "r1_blocked: no retailer has joined the pilot yet (EVD-002: 'No retailer currently participating'). "
+    "Ordering -- recommendations, overrides, "
+    "approval and export -- needs a retailer's store, supplier terms and counted stock, and none exist yet. "
+    "Until then the app runs in research mode (R0) on the public FreshRetailNet-50K data."
 )
 EVIDENCE_ID = "EVD-002"
 RELEASE_MODE = "R0"

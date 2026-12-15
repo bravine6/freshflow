@@ -22,10 +22,9 @@ export function Screen06SupplierConstraints() {
       </div>
 
       <R1BlockedNotice
-        title="Missing supplier rules & operating clock (T-01 to T-09 open)"
-        note="GET /suppliers, /supplier-product-terms and /business-settings below are real, live routes over the real supplier/
-          supplier_product_term/business_setting_version tables -- not stubs. Each field in the two cards below needs one specific real row
-          to resolve from (a named supplier's agreed terms, a confirmed calendar setting); with 0 rows on file, every field stays unconfirmed."
+        title="No supplier rules or ordering calendar yet (T-01 to T-09 open)"
+        note="Each field below comes from a named supplier's agreed terms or a confirmed calendar setting. None have been entered, so
+          every field stays unconfirmed rather than guessed."
       />
 
       <section aria-labelledby="counts-heading" className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">

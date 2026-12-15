@@ -66,9 +66,8 @@ function DsToolsTab() {
         </span>
       </div>
       <p className="font-body text-body-sm text-on-surface-variant">
-        Ordinary buyers never see model training, hyperparameter tuning, or feature-leakage controls. This panel calls{' '}
-        <span className="font-mono">GET /health/pipeline</span> directly -- if your active demo identity is not Data Scientist or Admin, the real
-        403 from the backend is shown below rather than a client-side guess.
+        Buyers never see model training, tuning or leakage controls. This panel is visible to the Data Scientist and Admin roles only;
+        other roles see the server's refusal below.
       </p>
       <DataState loading={pipeline.loading} error={pipeline.error} data={pipeline.data}>
         {(p) => (

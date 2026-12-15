@@ -25,11 +25,9 @@ export function Screen09ReceivingWaste() {
       </div>
 
       <R1BlockedNotice
-        title="Blocked — no confirmed incoming commitment or physical lot to receive or waste against"
-        note="GET and POST /receipt-lines and /waste-events below are real, live routes over the real receipt_line/waste_event tables --
-          not stubs (ENT-025 / ENT-026), and the buttons below call the real POST route and show its real enforced 409. There is
-          deliberately no data-entry form: every field would need a real incoming_order_line, lot and store to be meaningful, and none
-          exist in this deployment yet (EVD-002)."
+        title="Nothing to receive or write off yet"
+        note="Receiving and waste are recorded against a confirmed supplier order and a physical batch in a store. None exist until a
+          retailer joins the pilot (EVD-002), so there is no entry form, and the record buttons below are refused by the server."
       />
 
       <section aria-labelledby="incoming-heading" className="flex flex-col gap-gutter-sm">
@@ -41,8 +39,7 @@ export function Screen09ReceivingWaste() {
             <Table columns={['Line ID', 'Supplier', 'Confirmed qty', 'Expected arrival', 'Version', 'Closed short?']}>
               {data.length === 0 ? (
                 <EmptyRow colSpan={6}>
-                  Real query, real result: 0 incoming_order_line rows for this organisation. No supplier-confirmed commitments are
-                  connected in R0 -- an exported CSV without supplier acknowledgement never counts as one.
+                  No supplier-confirmed orders on file. An exported order file does not count until the supplier confirms it.
                 </EmptyRow>
               ) : (
                 data.map((line) => (
@@ -67,7 +64,7 @@ export function Screen09ReceivingWaste() {
           {(data) => (
             <Table columns={['Event ID', 'Type', 'Occurred at', 'Notes']}>
               {data.length === 0 ? (
-                <EmptyRow colSpan={4}>Real query, real result: 0 external_order_event rows for this organisation.</EmptyRow>
+                <EmptyRow colSpan={4}>No supplier submissions or acknowledgements recorded.</EmptyRow>
               ) : (
                 data.map((evt) => (
                   <tr key={evt.entity_id}>
@@ -94,7 +91,7 @@ export function Screen09ReceivingWaste() {
               {(data) => (
                 <Table columns={['Receipt ID', 'Delivered', 'Accepted', 'Rejected', 'Received at']}>
                   {data.length === 0 ? (
-                    <EmptyRow colSpan={5}>Real query, real result: 0 receipt_line rows on file.</EmptyRow>
+                    <EmptyRow colSpan={5}>No deliveries received.</EmptyRow>
                   ) : (
                     data.map((r) => (
                       <tr key={r.entity_id}>
@@ -117,7 +114,7 @@ export function Screen09ReceivingWaste() {
             </DataState>
           </div>
           <MutationActionButton
-            label="Record receipt line (real call, real 409)"
+            label="Record a delivery"
             run={() => createReceipt.run()}
             loading={createReceipt.loading}
             error={createReceipt.error}
@@ -134,7 +131,7 @@ export function Screen09ReceivingWaste() {
               {(data) => (
                 <Table columns={['Event ID', 'Quantity', 'Reason', 'Cost', 'Occurred at']}>
                   {data.length === 0 ? (
-                    <EmptyRow colSpan={5}>Real query, real result: 0 waste_event rows on file.</EmptyRow>
+                    <EmptyRow colSpan={5}>No waste recorded.</EmptyRow>
                   ) : (
                     data.map((w) => (
                       <tr key={w.entity_id}>
@@ -155,7 +152,7 @@ export function Screen09ReceivingWaste() {
             </DataState>
           </div>
           <MutationActionButton
-            label="Record waste event (real call, real 409)"
+            label="Record waste"
             run={() => createWaste.run()}
             loading={createWaste.loading}
             error={createWaste.error}
