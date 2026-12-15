@@ -288,6 +288,7 @@ export interface ModelEvaluationOut {
   executed_at: string
 }
 export interface RequestForecastRequest {
+  model_version_id?: string
   candidate_code: string
   track: string
   origin_date?: string | null

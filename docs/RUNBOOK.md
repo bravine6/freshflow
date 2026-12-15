@@ -1,286 +1,158 @@
-# FreshFlow deployment runbook (release v0.10.0)
+# FreshFlow localhost runbook — v0.10.1-rc1
 
-This runbook covers staging and a future pilot. Everything marked **Exercised** was
-run on 15 Dec 2026 against a staging database (`freshflow_staging`, PostgreSQL 16,
-one Linux host). Everything marked **Pending** has not happened yet.
+Prepared 15 December 2026 (Australia/Sydney). Target: the owner's Windows computer, **localhost only**. No hosting provider, cloud deployment or paid service is required.
 
-> A working staging deployment does not show that FreshFlow is ready for operational use.
-> Operational use needs three things that do not exist today: a participating retailer,
-> complete store inputs (stock, receipts, suppliers, freshness), and a **named person**
-> who is responsible for daily ordering decisions and for incidents.
+This release is R0 public-data research. Retailer shadow operation and ordering remain blocked. The tests and recovery drill below ran in an isolated PostgreSQL 16/Linux environment; they do not mean the service has already started on the owner's Windows PC.
 
-## 0. Release status at a glance
+## 1. Release and scope
 
-| Item | Status |
-|---|---|
-| Release mode | **R0 research only** (public FreshRetailNet-50K data). R1 ordering stays blocked: no retailer (EVD-002). |
-| Hosting | **Not chosen** (ADR-003 open). Staging was rehearsed on a single local host, not in the cloud. |
-| Identity provider | **Not chosen** (ADR-004 open). The `X-Demo-User` stand-in works for local and staging, and is **refused** when `FRESHFLOW_ENV=production` (HTTP 503). |
-| Shadow operation / manager-reviewed ordering | **Pending**: needs a retailer agreement, real store records and a named responsible person. |
-| Infrastructure cost to date | **0**. No hosting has been bought. |
+- Base: `6dcae1ed97a1db8be00243d73628a5894bf3bd52`, including the preceding Step 10 work.
+- Candidate branch: `step10-localhost`. Use the commit recorded in the accompanying evidence report.
+- Migration head: `d102a4f60c01`. It adds trained-model identity protection and a read-only schema-version grant. It does not delete observations or retrain models.
+- Source: Dingdong-Inc/FreshRetailNet-50K, revision `c374e85975c82816c495acfa904cc55ab14a47d3`, CC BY 4.0. Quantities remain on the published normalised scale.
+- Training saves candidates; publication requires an active Data Scientist/Admin account and a reason. Older version identities, forecasts and artefacts are retained.
+- Policy changes are separate: decimal pack rounding, explicit freshness blocking, finite/non-negative inputs and duplicate-identity refusal. A physical-unit retailer order assembler, CSV retailer ingestion, receipt/waste persistence and accepted retailer policies remain pending.
+- No new model architecture or claim of improved predictive performance is included. The legacy selection/early-stopping protocol still needs review (DF-011); previously exposed holdouts are not new untouched trials.
 
-## 1. Versions
+## 2. Start on Windows
 
-| What | Version |
-|---|---|
-| Source | git tag `v0.10.0` on `master`, https://github.com/bravine6/freshflow |
-| Previous release (rollback target) | commit `90ab674` (Step 9) |
-| Database migration head | `c7d1e2f3a4b5` (6 migrations, starting from `7e3a15fadd86`) |
-| Public data | `Dingdong-Inc/FreshRetailNet-50K` at revision `c374e85975c82816c495acfa904cc55ab14a47d3`, SHA-256 checked on import |
-| Models | Track S candidates M-01 seasonal naive, M-02 moving average, M-03 LightGBM, M-04 NHITS (EXP-001). Which run is live is recorded in the database (`python scripts/promote_run.py --list`). Track A stays blocked (`no_availability_data`). |
+Use the existing Python 3.13 virtual environment and PostgreSQL installation. Run commands from the `freshflow` folder.
 
-## 2. Environment configuration
+Obtain the candidate:
 
-The settings go in `.env` at the repository root. Never commit it. The template is `.env.example`.
-
-| Variable | Purpose | Staging value used |
-|---|---|---|
-| `DATABASE_URL` | App role `freshflow_app`. It is not a superuser, and row-level security applies to it. | `…/freshflow_staging` |
-| `DATABASE_OWNER_URL` | Migration role `freshflow_owner`. Used only by alembic and admin scripts. | `…/freshflow_staging` |
-| `DATABASE_BACKUP_URL` | Read-only backup role `freshflow_backup` (BYPASSRLS + `pg_read_all_data`, no write rights) | `…/freshflow_staging` |
-| `FRESHFLOW_ENV` | `local`, `staging` or `production`. In `production` the demo sign-in is refused. | `staging` |
-| `FRESHFLOW_SECRET_KEY` | Random value. Each environment gets its own. | (secret) |
-| `FRESHFLOW_STATIC_DIR` | Absolute path to `frontend/dist`. When set, the API serves the interface on the same address. | `<repo>/frontend/dist` |
-| `FRESHFLOW_ALLOWED_ORIGINS` | Comma-separated browser origins allowed by CORS | `http://127.0.0.1:8100` |
-| `HF_DATASET_REPO`, `HF_DATASET_REVISION` | Public source, pinned | as in `.env.example` |
-| `PG_BIN` | Folder holding `pg_dump`/`pg_restore` if they are not on PATH | – |
-
-## 3. First deployment (empty database) — Exercised
-
-```bash
-# 1. Roles (idempotent; prints a password only when it creates a role)
-sudo -u postgres bash scripts/bootstrap_db.sh            # Linux/macOS
-#   or: psql -U postgres -v owner_pw=… -v app_pw=… -v backup_pw=… -f scripts/bootstrap_db.sql
-# 2. Database for this environment
-sudo -u postgres createdb -O freshflow_owner freshflow_staging
-sudo -u postgres psql -d freshflow_staging -c "GRANT USAGE ON SCHEMA public TO freshflow_app" \
-     -c "GRANT USAGE, CREATE ON SCHEMA public TO freshflow_authresolver"
-# 3. Code and dependencies at the release tag
-git checkout v0.10.0
-python3.13 -m venv .venv && .venv/bin/pip install -e backend -e ml
-(cd frontend && npm ci && npm run build)
-# 4. Schema (the same migrations as every other environment)
-.venv/bin/alembic -c backend/alembic.ini upgrade head
+```powershell
+git fetch origin
+git switch --track origin/step10-localhost
 ```
 
-**Empty-database rule.** After step 4 the database must hold **0 rows**. Check with `python scripts/backup.py --out <dir>`, which prints the total row count. There is no seed catalogue and no example data.
+If that local branch already exists, use `git switch step10-localhost` and `git pull`.
 
-Staging evidence:
-- After migrations: 0 rows.
-- After access setup (section 6): 14 rows (1 organisation, 5 users, 5 role grants, 1 source dataset, 2 source files).
-- After the genuine sample import: 20 rows (+1 import batch, 1 series, 4 sales observations).
+Stop the existing API/worker and let an active import finish before maintenance. Back up the current database **before migration**:
 
-## 4. Starting the service — Exercised
-
-```bash
-.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8100 \
-    >> logs/api.log 2>&1
+```powershell
+.venv\Scripts\python.exe scripts\recovery.py backup --env-file .env
 ```
 
-- Run it without `--reload`.
-- Put it behind a reverse proxy with TLS when it is hosted. The proxy is part of the hosting decision (ADR-003).
-- On a host, run it under systemd or a Windows service so that it restarts if it stops.
+This prompts for a PostgreSQL recovery account password unless a read-only backup URL is configured. Passwords are not passed on the command line. If PostgreSQL tools are not found, set `PG_BIN` to the actual installation's `bin` folder; the client tools must support the server version. A backup failure must be resolved before migration.
 
-## 5. Health checks — Exercised
+Configure an individual localhost login, then migrate/build/check/start:
 
-| Endpoint | Meaning | Staging result |
-|---|---|---|
-| `GET /api/health/live` | The process is up | 200 |
-| `GET /api/health/ready` | The database is reachable | 200 `{"ready":true,"database":"ok"}` |
-| `GET /api/health/pipeline` | State of the last import and training | 200 |
-| `GET /` , `/forecasts`, `/onboarding` | Interface served (with `FRESHFLOW_STATIC_DIR`) | 200 |
-| `GET /api/<unknown>` / missing asset | Must be a 404, not the app page | 404 |
-
-## 6. Access setup — Exercised (demo identities only)
-
-`python scripts/seed_dev_identity.py` creates one organisation and five demo users, each with one role:
-- buyer
-- manager
-- data scientist
-- admin
-- receiving clerk
-
-All of them use the domain `@freshflow.local`.
-
-- These are stand-ins for staging. Do not create them in production. The production setting refuses the demo header in any case.
-- For a pilot, a real identity provider must be chosen and wired (ADR-004) before any retailer user signs in. Each real user gets only the role their job needs.
-- Row-level security is FORCED on every tenant table. The app role can only see its own organisation's rows, and so can the owner role. Only the backup role reads everything, and it has no write rights.
-
-## 7. Batch schedule
-
-All jobs run from the repository root with the virtual environment. Times are local to the store. The pilot will set the real times from the supplier order cut-offs.
-
-| Job | Command | When | Research mode today |
-|---|---|---|---|
-| Import new records | `python scripts/run_import.py bulk` (R0). R1 store feeds: **pending** a retailer. | daily, before the forecast | manual |
-| Monitor | `python scripts/monitor.py` (exit 0 OK, 1 warn, 2 alert) | daily after import, and after every training run | manual |
-| Backup | `python scripts/backup.py --out backups` | daily, before import; keep 14 | manual |
-| Retrain (candidate only) | `python scripts/run_training.py` | weekly, or when the monitor reports drift | manual |
-| Promotion | `python scripts/promote_run.py --run <id> --by "<name>" --reason "<why>"` | **only after review by the Data Scientist.** Never scheduled. | manual |
-
-Example cron lines for a Linux host (adjust paths):
-
-```cron
-30 4 * * *  cd /srv/freshflow && .venv/bin/python scripts/backup.py --out backups >> logs/backup.log 2>&1
-0  5 * * *  cd /srv/freshflow && .venv/bin/python scripts/run_import.py bulk >> logs/import.log 2>&1
-30 5 * * *  cd /srv/freshflow && .venv/bin/python scripts/monitor.py >> logs/monitor.log 2>&1 || ./notify_on_call.sh
-0  6 * * 1  cd /srv/freshflow && .venv/bin/python scripts/run_training.py >> logs/training.log 2>&1
+```powershell
+.venv\Scripts\python.exe scripts\local_staging.py setup
+.venv\Scripts\python.exe scripts\local_staging.py migrate
+.venv\Scripts\python.exe scripts\local_staging.py build
+.venv\Scripts\python.exe scripts\local_staging.py check
+.venv\Scripts\python.exe scripts\local_staging.py serve
 ```
 
-On Windows, use Task Scheduler with the same commands. The program is `.venv\Scripts\python.exe` and the "Start in" folder is the repository.
+Open **http://localhost:8000** and enter the username/password chosen during setup. The service binds to `127.0.0.1`. The frontend and API share that address. The individual administrator can access the Data Scientist screens, including **04 Forecast History & Baseline**. Staging has no demo-role selector. `X-Demo-User` cannot change the authenticated staging identity.
 
-**Retraining never changes what is served.** `run_training.py` saves a candidate run under `ml/artefacts/runs/<run_id>/` with `run_summary.json` and the SHA-256 of every model file. It prints "NOT promoted", and the app keeps serving the previous run. Drift alone does not justify promotion.
+Setup preserves `.env` and writes private `.env.staging` and `.staging/accounts.json`. It uses the database in the configured URLs. It does not import or generate business records, retrain models or seed a retailer catalogue. A new database has no business records until genuine source records are explicitly imported. Do not run the development demo bootstrap as a staging access setup.
 
-## 8. Monitoring and alerts
+Ctrl+C stops the API and its worker. Restart with the same `serve` command. Port 8000 can be changed with `--port`; keep loopback binding.
 
-`scripts/monitor.py` reads `config/monitoring_thresholds.json`. It writes `ml/artefacts/monitoring/monitor_<time>.json` and returns an exit code: 2 means alert, 1 means warning.
+## 3. Configuration and versions
 
-| Check | Limit (proposed) | Status today |
-|---|---|---|
-| Data freshness (latest record, latest import) | ≤ 1 day | INFO in research mode (public data is from 2024) |
-| Failed imports, last 7 days | 0 | runs |
-| Rejected / missing-field row share in latest import | ≤ 1% | runs |
-| Model served, age of served run | a model is served, run ≤ 28 days old | runs |
-| Forecast bias on new actuals (normalised) | abs ≤ 0.15 | runs once new actuals arrive |
-| 80% interval coverage on new actuals | ≥ 70% | runs once new actuals arrive |
-| Drift (last 28 days mean vs training) | ≤ 50% change; ≤ 20% of series drifted | runs |
-| Unknown products (not in the served run) | 0 | runs |
-| Failed forecast runs | 0 | runs |
-| Stock reconciliation differences, override rate, waste records, observed availability | to be agreed | **BLOCKED**: no retailer |
+| Setting/file | Meaning |
+| --- | --- |
+| `.env.staging` | Local staging environment; never commit credentials |
+| `DATABASE_URL` | Non-superuser runtime role with forced tenant RLS |
+| `DATABASE_OWNER_URL` | Migration account; never an API identity |
+| `DATABASE_BACKUP_URL` | Optional read-only BYPASSRLS backup account from the bootstrap |
+| `FRESHFLOW_ENV=staging` | Individual password authentication, loopback host checks, cross-origin write refusal |
+| `FRESHFLOW_ACCOUNTS_FILE` | PBKDF2 password hashes, outside source control |
+| `FRESHFLOW_ORGANISATION_ID` | Actual authorised workspace |
+| `FRESHFLOW_STATIC_DIR` | Built frontend path, set by setup |
+| `FRESHFLOW_IMPORT_MAX_ROWS` | Explicit research import bound, 1–1,000,000 per file; default 1,000,000 |
+| `ml/artefacts/runs/<run_id>` | Versioned model files, source/split/config manifests, predictions and hashes |
+| `config/monitoring_thresholds.json` | PROPOSED research limits; retailer limits are not agreed |
 
-The limits are **proposals**. The pilot sets the real limits with the retailer from its own evidence, and the file must record who agreed them and when.
+The build command records the staging build checksum. Startup checks the build and schema revision. Review source/model/execution manifests together; a model name alone is not a version.
 
-**Alert recipients: Pending.** No one has been named yet. Before a pilot, name:
-1. the store's responsible person for daily ordering decisions;
-2. an on-call contact for incidents (data or application);
-3. the Data Scientist who reviews model alerts and promotions.
+## 4. Jobs, restart and monitoring
 
-Until then, alerts are only in the log and the monitoring JSON.
+The API persists import references as QUEUED. The separate worker processes them; staging does not run heavy imports inside the API response process. A session-level PostgreSQL lock prevents a second worker from running the same batch. Interrupted transactions roll back; the next worker can resume queued/processing work. Failed jobs require an explicit retry.
 
-## 9. Log locations
+`serve` starts the worker (60-second poll interval). For a manual/scheduled invocation:
 
-| Log | Where |
-|---|---|
-| API | standard output of uvicorn. Staging: `logs/api.log` (rehearsal: `/tmp/val/logs/staging-api.log`) |
-| Import, training, monitor, backup | the job's redirected output, `logs/<job>.log` |
-| Import batches and failures | database: `import_batch` (status, rejected counts) |
-| Training runs | `ml/artefacts/runs/<run_id>/` (`run_summary.json`, forecasts, models), and `forecast_run` / `model_evaluation` in the database |
-| Monitoring results | `ml/artefacts/monitoring/monitor_<time>.json` |
-| Promotions and other audited actions | database: `audit_record` (`action_code = 'model.promote_run'`), plus `model_version.config.promotions` |
-
-## 10. Job failure and restart — Exercised
-
-- **A failed import** leaves an `import_batch` with `status = failed` and the reason. No partial rows remain, because the batch is rolled back.
-- **To restart:** fix the cause, then run the same command again. The importer reuses the failed batch and skips rows already stored. It is safe to repeat.
-- **Staging evidence.** A bulk import with the network blocked was recorded as failed (ProxyError). Running it again reused the same batch and failed again cleanly. The monitor then raised an ALERT for failed imports and exited with code 2.
-- **A failed training run** changes nothing that is served. Fix the cause and run it again.
-
-## 11. Backup and restore test — Exercised
-
-```bash
-python scripts/backup.py --out backups
-#  -> backups/<time>/freshflow.dump (pg_dump custom format, ownership kept),
-#     artefacts.zip (ml/artefacts/runs), manifest.json (code version, migration head, row counts)
-
-# Restore test into a NEW empty database (never over the live one):
-sudo -u postgres createdb -O freshflow_owner freshflow_restore_test
-sudo -u postgres psql -d freshflow_restore_test -c "GRANT USAGE ON SCHEMA public TO freshflow_app" \
-     -c "GRANT USAGE, CREATE ON SCHEMA public TO freshflow_authresolver"
-pg_restore -h localhost -U freshflow_owner -d freshflow_restore_test backups/<time>/freshflow.dump
-# point the three DATABASE_* URLs at freshflow_restore_test, then:
-python scripts/backup.py --verify backups/<time>      # must print RESTORE VERIFIED
-unzip backups/<time>/artefacts.zip -d ml/artefacts/runs   # only when restoring a host
+```powershell
+.venv\Scripts\python.exe scripts\run_import_jobs.py --once
+.venv\Scripts\python.exe scripts\local_staging.py monitor
 ```
 
-What the staging test showed:
-- 29 rows across 37 tables at migration `c7d1e2f3a4b5`. The restored copy showed "tables compared: 37; differing: none" and "RESTORE VERIFIED".
-- Row-level security was still forced after the restore.
-- The API ran against the restored copy: it was ready, and it served the real series to the data scientist.
+Use **Retry failed import** on the import screen after correcting the failure. Completed references replay their results. Extending an earlier bounded import is an explicit operator action, not an automatic retry. Existing completed imports and trained artefacts do not need re-importing/retraining merely to start staging.
 
-**Two defects were found and fixed during this test:**
-1. `pg_dump` as the owner fails, because forced row-level security binds the owner too. The fix is the read-only `freshflow_backup` role.
-2. A dump taken with `--no-owner` restores, but sign-in then fails, because the sign-in function loses its owner. Dumps now keep ownership.
+No Windows Task Scheduler task has been installed by this work. Monitoring and backups are manual until the owner configures a schedule. The only background loop started by `serve` is the import worker. Candidate training and model publication are not scheduled automatically.
 
-Repeat the restore test monthly, and after any change to backups or migrations.
+| Check | Actual behaviour / action |
+| --- | --- |
+| `GET /healthz` | Process liveness; no business records |
+| `GET /readyz` | Database/schema reachable; 503 on failure |
+| `/api/health/pipeline` | Authenticated pipeline facts |
+| `logs/api.log` | API, access and authentication-denial logs |
+| `logs/worker.log` | Worker execution and failure details |
+| `ml/artefacts/monitoring/` | Timestamped research monitoring reports |
+| Worker exit 1 | At least one attempted import failed; inspect logs and retry explicitly |
+| Monitor exit 0/1/2 | OK / warning / alert under the configured proposed thresholds |
 
-## 12. Application rollback — Exercised
+Research freshness uses the static public-data context. Pilot freshness, stock reconciliation, overrides, waste/costs and observed availability require real retailer records. Alert delivery recipients are not configured; current alerts are console/log output. Before a pilot, appoint the daily decision/incident owner and configure agreed delivery channels. No messages to a retailer or supplier have been sent.
 
-1. Stop the service.
-2. Check out the previous release: `git checkout 90ab674`, or `git worktree add ../freshflow-prev 90ab674`.
-3. Copy `.env` into that folder. A fresh checkout has none, and the service will not start without `FRESHFLOW_SECRET_KEY`.
-4. Start it and check the health endpoints.
+## 5. Duplicate-key repair
 
-Staging evidence: release `90ab674` ran against the Step 10 database and was ready and served series. Switching back to `v0.10.0` was also healthy.
+For a database created before the canonical series-key fix, inspect first:
 
-Notes:
-- `90ab674` does not serve the interface itself. With it, serve `frontend/dist` separately, or use the Vite server.
-- **If the rollback crosses a migration**, first take a backup, then run `alembic downgrade <revision>` with the owner URL. Staging evidence: `downgrade -1` and `upgrade head` both kept all 29 rows, and the constraint was restored to its v0.10.0 form.
-- v0.10.0 added no migration, so rolling back to `90ab674` needs no downgrade.
-
-## 13. Model rollback — Exercised (on synthetic data in a throwaway database)
-
-```bash
-python scripts/promote_run.py --list                      # live run and candidates
-python scripts/promote_run.py --run <earlier_run_id> --by "<name>" --reason "rollback: <why>"
+```powershell
+.venv\Scripts\python.exe scripts\repair_duplicate_series.py
 ```
 
-Promoting an earlier run is the rollback.
+After a verified backup, apply and retest:
 
-Each promotion:
-- checks the SHA-256 of every saved model file and refuses if any has changed;
-- refuses if the reviewer's name or the reason is empty;
-- records the change in the audit log.
+```powershell
+.venv\Scripts\python.exe scripts\repair_duplicate_series.py --apply
+.venv\Scripts\python.exe scripts\validate_data.py
+```
 
-Exercised with promote run 1, promote run 2, then roll back to run 1, and with a tampered file (refused). The data was synthetic and the database was then deleted. That test shows the mechanics only, not model quality.
+Repair compares stored values exactly, respects dataset boundaries and refuses conflicting values or linked forecast/availability records requiring a more careful migration. It never deletes forecast values. V06b on the owner's database remains open until this execution/retest is supplied; a code fix alone does not repair that database.
 
-**Pending on real data:** the user's existing run `20261215T035304Z` predates promotion, so it cannot be promoted. Train a new run on real data, review it, promote it, then rehearse the rollback.
+## 6. Models and rollback
 
-If no promoted run is valid, set nothing live. The app then shows forecasts as blocked ("no trained model").
+Candidate generation is separate from publication. Training does not automatically replace the currently published version.
 
-## 14. Stop and rollback conditions
+```powershell
+.venv\Scripts\python.exe scripts\promote_run.py --list
+.venv\Scripts\python.exe scripts\promote_run.py --run RUN_ID --by YOUR_STAGING_USERNAME --reason "Reviewed R0 candidate"
+```
 
-Stop recommendations (the app shows "blocked" and the store orders its usual way) when any of these is true:
+The reviewer must resolve to an active Data Scientist/Admin in the same workspace. Hashes cover model files, forecasts, evaluation and source manifests. Legacy runs without the required manifests are refused for new publication; retain their original evidence and validate them rather than manufacturing missing provenance.
 
-| Condition | Detected by | Action |
-|---|---|---|
-| Stale critical inputs (sales, stock, receipts older than the agreed limit) | monitor freshness; order calculation `stale_input` | block; fix the feed; re-import |
-| Broken unit mapping | order calculation `unit_mismatch`; import rejects | block the affected products; fix the mapping |
-| Unreliable stock or freshness records (reconciliation difference over the limit, unknown freshness) | monitor reconciliation (R1); `unknown_freshness` | block the affected products |
-| Model degradation (bias or coverage outside limits on new actuals; drift alert) | monitor | review by the Data Scientist; roll back the model (section 13) or block; **never auto-promote** a retrain |
-| Policy error (wrong quantity found in review or a test) | manager review; tests | roll back the application (section 12); block until fixed |
-| Unresolved supplier constraint (pack size conflict, lead time shortfall, missed receipt) | order flags `pack_conflict`, `lead_time_shortfall`, `overdue_receipt` | manager decides; recommendation is shown as flagged, not final |
+Rollback an already registered version with:
 
-**Fallback.** A baseline model (M-01 or M-02) may serve only if its own inputs are current and it has a valid, promoted eligibility on the same data. Otherwise block. FreshFlow never submits orders to suppliers. The first release only supports the manager's own approval and export.
+```powershell
+.venv\Scripts\python.exe scripts\publish_model.py --version EARLIER_VERSION_UUID --actor YOUR_STAGING_USERNAME --reason "Rollback: documented issue"
+```
 
-## 15. Shadow operation and manager-reviewed ordering — Pending
+This restores the earlier publication choice and audits the change; it does not rewrite that version's configuration or forecast values. R0 publication is not retailer eligibility. Drift starts investigation/candidate validation and does not automatically promote a model. A baseline can be used only when its own inputs and context remain eligible.
 
-These cannot start until there is:
-1. a signed retailer pilot agreement;
-2. authorised store data feeds (sales, stock counts, receipts, waste with reasons, supplier lead times and pack sizes);
-3. a named responsible person.
+## 7. Database/application recovery
 
-**Planned design.**
+Backups use one exported database snapshot and include trained run artefacts plus file checksums. Raw Parquet files are managed separately against their source SHA-256 values. Keep account/config secrets separately in the owner's approved private backup location.
 
-- **Shadow phase.** For each order cycle, log:
-  - the input snapshot (import batch IDs);
-  - the forecast and recommendation, with their version;
-  - the manager's own independent order, entered before they see the recommendation;
-  - the actual outcome: receipts, sales, waste and availability.
+Exercise a restore into a **new** database, never the working one:
 
-  Recommendations do **not** change procurement in this phase.
-- **Length of the shadow phase.** Agree it with the retailer from their supplier cycles. The working proposal is at least 8 order cycles per supplier, or at least 6 weeks, whichever is longer, so that each weekday is seen several times. Record the agreed length and the reason before starting. Report it as planned, not as done, until it has actually run.
-- **Manager-reviewed ordering.** This starts only when three gates are met:
-  1. data contracts are met for 2 consecutive weeks;
-  2. the model is eligible on that store's data;
-  3. the operational readiness gate is signed by the responsible person.
+```powershell
+.venv\Scripts\python.exe scripts\recovery.py restore-check --backup backups\BACKUP_FOLDER --target freshflow_restore
+```
 
-  The manager approves or overrides every line. An override needs a reason, and both reason and version are kept. Export goes to the store's existing ordering process. There is no automatic supplier submission.
+The target must end in `_restore`, differ from the working database and not already exist. The check verifies backup-file integrity, all public-table counts, sales/stockout/forecast totals and source-file hashes. A failed comparison stops the procedure. Review and test the restored application before changing any working database URL.
 
-## 16. Costs
+Application rollback: stop API/worker, preserve the current backup, check out the previously recorded source revision in a separate checkout, restore its compatible database backup into a new database and point that checkout to it. Keep the current database untouched for investigation. Do not assume an older code version understands a newer schema. The new model-identity trigger can be downgraded to `c7d1e2f3a4b5` only as a controlled offline maintenance step; restoring the matched backup is the preferred recovery path.
 
-| | Amount | Basis |
-|---|---|---|
-| **Actual infrastructure cost to date** | **0** | No hosting bought. Staging rehearsed on an existing machine. |
-| **Estimated budget (proposal, not quoted)** | to be priced after ADR-003 | Sizing for one store: 1 small VM (2 vCPU, 4–8 GB RAM) for the API and jobs; managed PostgreSQL 16 with about 20 GB storage and daily backups; about 50 GB object storage for backups and model files; TLS certificate (free); identity provider (ADR-004). Training NHITS on CPU takes minutes for one store; no GPU is needed. |
+## 8. Pilot gate and costs
 
-Get real quotes for these items from the chosen provider before the pilot, and record them here as actual costs once paid.
+**Pending/Blocked:** retailer agreement, authorised live records, complete physical-unit and freshness contracts, supplier constraints, order assembler, receipt/waste persistence, complete retailer CSV workflow, model protocol review, approval/export process acceptance, named daily decision/incident owner, alert recipients and actual retailer UAT.
+
+The pilot records template is intentionally empty. Select duration after confirming supplier cycles, lead times, usable-life windows and required observation coverage. No completed shadow period is asserted. Shadow decisions must be recorded independently before showing recommendations; shadow output must not change procurement. Move to manager review only after the gates pass. Automatic supplier submission is outside this release.
+
+Stop recommendations for stale critical inputs, mapping/unit defects, unreliable stock or freshness, failed reconciliation, degraded eligible model performance, policy defects or unresolved supplier constraints. Where no eligible baseline exists, block recommendations and use the retailer's existing process.
+
+No external hosting was provisioned or paid for by this work. Hardware, electricity and operator time were not measured; no retailer savings, fill-rate improvement or ordering benefit is claimed. A cloud budget is unnecessary for the chosen localhost target.

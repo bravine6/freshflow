@@ -9,10 +9,7 @@ Order of work keeps the final test untouched until selection is complete:
   4. score calibration and fix the selected candidate on it (recorded in the manifest);
   5. only then predict and score final_test;
   6. save artefacts, reload each and re-predict final_test; must match;
-  7. save the next-origin forecast and a run summary with artefact hashes. Nothing in
-     the database changes: the run is a CANDIDATE. promote_run() publishes it after a
-     named reviewer approves it (Step 10: retraining must not promote itself), and
-     promoting an older run is the model rollback.
+  7. save a hash-manifested candidate; publish only after an authenticated reviewer selects it.
 
 Track A (available-period demand proxy) is not trained: its target needs hourly sales,
 which the importer does not map (only daily sale_amount and the hourly stock flags), so
@@ -22,8 +19,12 @@ with that reason.
 from __future__ import annotations
 
 import json
+import hashlib
+import importlib.metadata
 import logging
 import shutil
+import subprocess
+import sys
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -34,7 +35,7 @@ import pandas as pd
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
-from app.models.enums import AuditDecision, ForecastValidityStatus, ModelEligibilityStatus
+from app.models.enums import ForecastValidityStatus, ModelEligibilityStatus
 from app.models.identity import ImportBatch, Series, SourceDataset, SourceFile
 from app.models.observations_forecasting import ForecastRun, ForecastValue, ModelEvaluation, ModelVersion
 from app.services.forecasting import CANDIDATE_CONFIG
@@ -77,7 +78,7 @@ def load_observations(db: Session, organisation_id: uuid.UUID) -> tuple[dict[str
     )
     availability = pd.read_sql(
         text(
-            "SELECT series_id, event_date, bool_and(raw_stockout_flag = 0) AS in_stock "
+            "SELECT series_id, event_date, (count(DISTINCT hour_index) = 24 AND count(*) = 24 AND bool_and(raw_stockout_flag = 0)) AS in_stock "
             "FROM availability_observation WHERE organisation_id = :org GROUP BY series_id, event_date"
         ),
         conn, params={"org": str(organisation_id)},
@@ -87,6 +88,8 @@ def load_observations(db: Session, organisation_id: uuid.UUID) -> tuple[dict[str
         sales["y"] = sales["y"].astype(float)
         per_day = sales.groupby(["series_id", "event_date"])["y"].nunique()
         conflicts = int((per_day > 1).sum())
+        if conflicts:
+            raise ValueError(f"conflicting_daily_observations: {conflicts} series/day keys; resolve source records before training")
         sales = sales.drop_duplicates(["series_id", "event_date"], keep="first")
     daily: dict[str, pd.Series] = {}
     key_to_id: dict[str, uuid.UUID] = {}
@@ -120,6 +123,22 @@ def _write_json(path: Path, payload) -> None:
     path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
 
 
+def execution_provenance() -> dict:
+    def git(*args):
+        result = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+        return result.stdout.strip() if result.returncode == 0 else None
+    files = {}
+    for folder in ("backend/app", "ml/pipeline"):
+        for path in sorted((REPO_ROOT / folder).rglob("*.py")):
+            files[path.relative_to(REPO_ROOT).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    lock = REPO_ROOT / "requirements.lock.txt"
+    return {"code_commit": git("rev-parse", "HEAD"), "code_dirty": bool(git("status", "--porcelain")),
+            "code_files_sha256": files, "python_version": sys.version,
+            "requirements_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
+            "package_versions": {name: importlib.metadata.version(name) for name in ("numpy", "pandas", "lightgbm", "neuralforecast", "torch")},
+            "protocol_id": "EXP-001-legacy-calibration-selection", "protocol_review": "pending: differs from Step 5 draft; research only"}
+
+
 def _same_predictions(a: pd.DataFrame, b: pd.DataFrame) -> bool:
     key = ["series_key", "origin", "target_date"]
     a, b = a.sort_values(key).reset_index(drop=True), b.sort_values(key).reset_index(drop=True)
@@ -127,7 +146,7 @@ def _same_predictions(a: pd.DataFrame, b: pd.DataFrame) -> bool:
         return False
     for col in ("q10", "q50", "q90"):
         x, y = a[col].astype(float).to_numpy(), b[col].astype(float).to_numpy()
-        if not np.allclose(np.nan_to_num(x, nan=-1), np.nan_to_num(y, nan=-1), atol=RELOAD_TOLERANCE):
+        if not np.array_equal(np.isnan(x), np.isnan(y)) or not np.allclose(np.nan_to_num(x, nan=-1), np.nan_to_num(y, nan=-1), atol=RELOAD_TOLERANCE, rtol=0):
             return False
     return True
 
@@ -137,7 +156,7 @@ def run_track_s_training(db: Session, organisation_id: uuid.UUID, artefact_root:
     as blocked_reason and written to the model_version rows instead."""
     cfg, h = EXP001_CONFIG, EXP001_CONFIG.horizon_days
     run_started = datetime.now(timezone.utc)
-    run_id = run_started.strftime("%Y%m%dT%H%M%SZ")
+    run_id = run_started.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8]
     outcome = TrainingOutcome(run_id=run_id, run_dir=None)
 
     daily, in_stock, key_to_id, conflicts = load_observations(db, organisation_id)
@@ -174,7 +193,7 @@ def _train(db, organisation_id, selection, in_stock, key_to_id, conflicts, run_d
     log("split %s", plan.as_dict())
 
     _write_json(run_dir / "source_manifest.json", {
-        **_source_manifest(db, organisation_id), "series_used": len(series),
+        **_source_manifest(db, organisation_id), "execution": execution_provenance(), "series_used": len(series),
         "series_excluded": dict(selection.exclusions), "conflicting_duplicate_days_dropped": conflicts,
         "series_ids": sorted(series),
     })
@@ -286,7 +305,6 @@ def _train(db, organisation_id, selection, in_stock, key_to_id, conflicts, run_d
         "selected_candidate": outcome.selected_candidate,
     })
     _write_json(run_dir / "evaluation.json", {"headline_cohort": headline, **outcome.metrics, "failed": outcome.failed})
-
     # 7. the forecast the interface would show (origin = first day after the data), saved
     #    with the run so promotion can publish it later without retraining.
     for code in outcome.trained:
@@ -298,24 +316,107 @@ def _train(db, organisation_id, selection, in_stock, key_to_id, conflicts, run_d
         "next_origin": plan.next_origin.isoformat(), "series_used": outcome.series_used,
         "artefact_sha256": {c: _digest(p) for c, p in artefact_paths.items()},
     })
+    _write_json(run_dir / "artefact_manifest.json", {
+        p.relative_to(run_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(run_dir.rglob("*")) if p.is_file() and p.name not in {"training.log", "artefact_manifest.json"}
+    })
     log("candidate run saved; not promoted (scripts/promote_run.py publishes it after review)")
     return outcome
+
+
+def _persist(db, organisation_id, outcome, plan, series, key_to_id, run_dir, run_started, predict, headline) -> None:
+    templates = {
+        mv.candidate_code: mv for mv in db.execute(
+            select(ModelVersion).where(ModelVersion.organisation_id == organisation_id, ModelVersion.track == "S")
+        ).scalars()
+    }
+    now = datetime.now(timezone.utc)
+    for code in CANDIDATES:
+        template = templates.get(code)
+        if template is None:
+            continue
+        # A training execution gets a NEW identity. Earlier forecasts/evaluations keep
+        # pointing to the exact artefact that produced them, including after retraining.
+        mv = ModelVersion(organisation_id=organisation_id, source_dataset_id=template.source_dataset_id,
+                          store_id=template.store_id, candidate_code=code, display_name=template.display_name,
+                          track="S", config={**CANDIDATE_CONFIG[code]["config"], "training_run_id": outcome.run_id,
+                                             "protocol_review": "pending; research only", "operational_promotion": False},
+                          registered_at=datetime.now(timezone.utc))
+        db.add(mv)
+        db.flush()
+        if code not in outcome.trained:
+            mv.eligibility_status = ModelEligibilityStatus.INELIGIBLE
+            mv.ineligibility_reason = outcome.failed.get(code, "not trained in this run")
+            mv.artefact_uri = None
+            continue
+        artefact = run_dir / "models" / ({"M-01": "M-01.json", "M-02": "M-02.json", "M-03": "M-03.pkl"}.get(code) or "M-04/nhits_model")
+        mv.eligibility_status = ModelEligibilityStatus.ELIGIBLE
+        mv.ineligibility_reason = None
+        mv.artefact_uri = (artefact.relative_to(REPO_ROOT) if artefact.is_relative_to(REPO_ROOT) else artefact).as_posix()
+        mv.config = {**mv.config, "training_run_id": outcome.run_id, "selected_on_calibration": code == outcome.selected_candidate}
+
+        evaluations = []
+        for split in ("calibration", "final_test"):
+            for cohort, m in outcome.metrics[split][code].items():
+                ev = ModelEvaluation(
+                    organisation_id=organisation_id, model_version_id=mv.entity_id, split_name=split, cohort=cohort,
+                    mae=m["mae"], wape=m["wape"], signed_bias=m["signed_bias"], pinball_loss=m["pinball_loss"],
+                    coverage=m["coverage"], executed_at=run_started,
+                )
+                db.add(ev)
+                evaluations.append((split, cohort, ev))
+        db.flush()
+        mv.evaluation_id = next((ev.entity_id for s, c, ev in evaluations if s == "final_test" and c == headline), None)
+
+        # Earlier runs of this version (e.g. blocked before enough data existed) stay as
+        # history but are marked stale so their old reasons are not read as current.
+        for old in db.execute(
+            select(ForecastRun).where(ForecastRun.model_version_id == mv.entity_id, ForecastRun.origin_date != plan.next_origin)
+        ).scalars():
+            if old.validity != ForecastValidityStatus.STALE:
+                old.validity = ForecastValidityStatus.STALE
+                old.block_reason = f"superseded by training run {outcome.run_id} (was: {old.block_reason or old.validity.value})"
+
+        # The forecast the interface shows: origin = first day after the data.
+        run = db.execute(
+            select(ForecastRun).where(ForecastRun.model_version_id == mv.entity_id, ForecastRun.origin_date == plan.next_origin)
+        ).scalars().first()
+        if run is None:
+            run = ForecastRun(organisation_id=organisation_id, store_id=None, model_version_id=mv.entity_id, fallback_of_run_id=None,
+                              origin_date=plan.next_origin, horizon_days=EXP001_CONFIG.horizon_days, requested_at=now,
+                              information_cutoff_at=now)
+            db.add(run)
+            db.flush()
+        else:
+            db.execute(delete(ForecastValue).where(ForecastValue.forecast_run_id == run.entity_id))
+        preds = predict(code, (plan.next_origin,))
+        values = []
+        for r in preds.itertuples():
+            for q, col in ((0.1, "q10"), (0.5, "q50"), (0.9, "q90")):
+                v = getattr(r, col)
+                if v is None or (isinstance(v, float) and np.isnan(v)):
+                    continue  # point-only baselines publish no interval, never a made-up one
+                values.append(ForecastValue(organisation_id=organisation_id, forecast_run_id=run.entity_id,
+                                            series_id=key_to_id[r.series_key], target_date=r.target_date,
+                                            quantile=q, value_normalised_scale=float(v)))
+        db.add_all(values)
+        run.validity = ForecastValidityStatus.VALID if values else ForecastValidityStatus.FAILED
+        run.block_reason = None if values else "trained model produced no forecast values for the next origin"
+        run.information_cutoff_at = now
+        run.completed_at = datetime.now(timezone.utc)
+    db.flush()
 
 
 ARTEFACT_FILES = {"M-01": "M-01.json", "M-02": "M-02.json", "M-03": "M-03.pkl", "M-04": "M-04/nhits_model"}
 
 
 def _digest(path: Path) -> str:
-    """sha256 of a file, or of a directory's files (relative path + content), for the
-    integrity check at promotion time."""
-    import hashlib
-
     h = hashlib.sha256()
     files = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file())
-    for f in files:
+    for file in files:
         if path.is_dir():
-            h.update(f.relative_to(path).as_posix().encode())
-        h.update(hashlib.sha256(f.read_bytes()).hexdigest().encode())
+            h.update(file.relative_to(path).as_posix().encode())
+        h.update(hashlib.sha256(file.read_bytes()).hexdigest().encode())
     return h.hexdigest()
 
 
@@ -324,112 +425,69 @@ class PromotionError(Exception):
 
 
 def promote_run(db: Session, organisation_id: uuid.UUID, run_dir: Path, promoted_by: str, reason: str) -> dict:
-    """Publish a reviewed candidate run: its trained track S versions become the ones the
-    app serves (eligibility, artefact, evaluations, next-origin forecast). The same call
-    with an OLDER run id is the model rollback. Refuses if any saved artefact no longer
-    matches the hash recorded when the run was trained. Caller commits."""
-    summary_path = run_dir / "run_summary.json"
-    if not summary_path.exists():
-        raise PromotionError(f"{run_dir.name}: no run_summary.json (not a completed candidate run)")
-    summary = json.loads(summary_path.read_text())
-    evaluation = json.loads((run_dir / "evaluation.json").read_text())
-    if not promoted_by.strip() or not reason.strip():
-        raise PromotionError("a named reviewer and a reason are required to promote a run")
-    for code, digest in summary["artefact_sha256"].items():
-        if _digest(run_dir / "models" / ARTEFACT_FILES[code]) != digest:
-            raise PromotionError(f"{code}: artefact changed since training (hash mismatch); refusing to promote")
+    """Publish a reviewed R0 run without changing any earlier model identity or forecast.
+    --by is an active Data Scientist/Admin login subject, not an unverified display name.
+    Both initial publication and rollback retain an audit entry and exact artefact hashes.
+    """
+    from types import SimpleNamespace
+    from scripts.publish_model import publish
+    run_dir = run_dir.resolve()
+    if not run_dir.is_relative_to(ARTEFACT_ROOT.resolve()) or not reason.strip():
+        raise PromotionError("A run under ml/artefacts/runs and a reason are required.")
+    actor = db.execute(text("SELECT * FROM resolve_principal(:subject)"), {"subject": promoted_by}).fetchone()
+    if actor is None or actor.organisation_id != organisation_id or actor.role not in {"ADMIN", "DATA_SCIENTIST"}:
+        raise PromotionError("--by must identify an active Data Scientist/Admin in this workspace.")
+    required = ["run_summary.json", "artefact_manifest.json", "evaluation.json", "source_manifest.json"]
+    if any(not (run_dir / filename).is_file() for filename in required):
+        raise PromotionError("Completed, hash-manifested candidate evidence is required; legacy runs need validation before publication.")
+    hashes = json.loads((run_dir / "artefact_manifest.json").read_text())
+    for relative, expected in hashes.items():
+        file = (run_dir / relative).resolve()
+        if not file.is_relative_to(run_dir) or not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+            raise PromotionError(f"Run file integrity mismatch: {relative}")
+    summary = json.loads((run_dir / "run_summary.json").read_text())
+    source = json.loads((run_dir / "source_manifest.json").read_text())
     if not summary["trained"]:
-        raise PromotionError("run trained no model; nothing to promote")
-
-    run_started = datetime.fromisoformat(summary["run_started"])
-    next_origin = date.fromisoformat(summary["next_origin"])
-    headline = summary["headline_cohort"]
-    versions = {
-        mv.candidate_code: mv for mv in db.execute(
-            select(ModelVersion).where(ModelVersion.organisation_id == organisation_id, ModelVersion.track == "S")
-        ).scalars()
-    }
-    now = datetime.now(timezone.utc)
+        raise PromotionError("No trained candidate to publish.")
+    required_hashes = {"run_summary.json", "evaluation.json", "source_manifest.json"}
+    required_hashes.update(f"forecast_next_origin_{code}.csv" for code in summary["trained"])
+    if not required_hashes.issubset(hashes):
+        raise PromotionError("Run manifest does not cover forecasts and evaluation/source manifests.")
+    dataset = db.execute(select(SourceDataset).where(SourceDataset.organisation_id == organisation_id)).scalars().first()
+    if dataset is None or source.get("dataset") != dataset.namespace or source.get("pinned_revision") != dataset.pinned_revision:
+        raise PromotionError("Source dataset/revision differs from the reviewed run.")
+    ids = {key: uuid.UUID(key) for key in source["series_ids"]}
+    present = set(db.execute(select(Series.entity_id).where(Series.organisation_id == organisation_id,
+                                                           Series.entity_id.in_(list(ids.values())))).scalars())
+    if present != set(ids.values()):
+        raise PromotionError("One or more reviewed source series are absent from this workspace.")
+    existing = list(db.execute(select(ModelVersion).where(ModelVersion.organisation_id == organisation_id,
+                         ModelVersion.config["training_run_id"].astext == summary["run_id"])).scalars())
+    if not existing:
+        evaluation = json.loads((run_dir / "evaluation.json").read_text())
+        outcome = TrainingOutcome(run_id=summary["run_id"], run_dir=run_dir, trained=summary["trained"],
+                                  failed=summary["failed"], selected_candidate=summary["selected_candidate"],
+                                  metrics={split: evaluation[split] for split in ("calibration", "final_test")})
+        next_origin = date.fromisoformat(summary["next_origin"])
+        def predictions(code, origins):
+            frame = pd.read_csv(run_dir / f"forecast_next_origin_{code}.csv", parse_dates=["origin", "target_date"])
+            frame["origin"] = frame["origin"].dt.date
+            frame["target_date"] = frame["target_date"].dt.date
+            if set(frame["origin"]) != {next_origin} or not set(frame["series_key"]).issubset(ids):
+                raise PromotionError("Saved forecast origin/series differ from the reviewed run.")
+            return frame
+        _persist(db, organisation_id, outcome, SimpleNamespace(next_origin=next_origin), {}, ids, run_dir,
+                 datetime.fromisoformat(summary["run_started"]), predictions, summary["headline_cohort"])
+        existing = list(db.execute(select(ModelVersion).where(ModelVersion.organisation_id == organisation_id,
+                             ModelVersion.config["training_run_id"].astext == summary["run_id"])).scalars())
     changed = {}
-    for code in CANDIDATES:
-        mv = versions.get(code)
-        if mv is None:
-            continue
-        previous = mv.config.get("training_run_id")
-        if code not in summary["trained"]:
-            mv.eligibility_status = ModelEligibilityStatus.INELIGIBLE
-            mv.ineligibility_reason = summary["failed"].get(code, f"not trained in run {summary['run_id']}")
-            mv.artefact_uri = None
-            changed[code] = {"from_run": previous, "to": "ineligible"}
-            continue
-        artefact = run_dir / "models" / ARTEFACT_FILES[code]
-        mv.eligibility_status = ModelEligibilityStatus.ELIGIBLE
-        mv.ineligibility_reason = None
-        mv.artefact_uri = (artefact.relative_to(REPO_ROOT) if artefact.is_relative_to(REPO_ROOT) else artefact).as_posix()
-        history = list(mv.config.get("promotions", []))
-        history.append({"run_id": summary["run_id"], "previous_run_id": previous, "at": now.isoformat(), "by": promoted_by, "reason": reason})
-        mv.config = {**mv.config, "training_run_id": summary["run_id"], "selected_on_calibration": code == summary["selected_candidate"],
-                     "promotions": history}
-
-        existing = db.execute(
-            select(ModelEvaluation).where(ModelEvaluation.model_version_id == mv.entity_id, ModelEvaluation.executed_at == run_started)
-        ).scalars().all()
-        evaluations = [(e.split_name, e.cohort, e) for e in existing]
-        if not existing:  # re-promoting the same run reuses its rows instead of duplicating them
-            for split in ("calibration", "final_test"):
-                for cohort, m in evaluation[split][code].items():
-                    ev = ModelEvaluation(
-                        organisation_id=organisation_id, model_version_id=mv.entity_id, split_name=split, cohort=cohort,
-                        mae=m["mae"], wape=m["wape"], signed_bias=m["signed_bias"], pinball_loss=m["pinball_loss"],
-                        coverage=m["coverage"], executed_at=run_started,
-                    )
-                    db.add(ev)
-                    evaluations.append((split, cohort, ev))
-            db.flush()
-        mv.evaluation_id = next((ev.entity_id for s, c, ev in evaluations if s == "final_test" and c == headline), None)
-
-        for old in db.execute(
-            select(ForecastRun).where(ForecastRun.model_version_id == mv.entity_id, ForecastRun.origin_date != next_origin)
-        ).scalars():
-            if old.validity != ForecastValidityStatus.STALE:
-                old.block_reason = f"superseded by training run {summary['run_id']} (was: {old.block_reason or old.validity.value})"
-                old.validity = ForecastValidityStatus.STALE
-
-        run = db.execute(
-            select(ForecastRun).where(ForecastRun.model_version_id == mv.entity_id, ForecastRun.origin_date == next_origin)
-        ).scalars().first()
-        if run is None:
-            run = ForecastRun(organisation_id=organisation_id, store_id=None, model_version_id=mv.entity_id, fallback_of_run_id=None,
-                              origin_date=next_origin, horizon_days=EXP001_CONFIG.horizon_days, requested_at=now, information_cutoff_at=now)
-            db.add(run)
-            db.flush()
-        else:
-            db.execute(delete(ForecastValue).where(ForecastValue.forecast_run_id == run.entity_id))
-        preds = pd.read_csv(run_dir / f"forecast_next_origin_{code}.csv", parse_dates=["target_date"])
-        values = []
-        for r in preds.itertuples():
-            for q, col in ((0.1, "q10"), (0.5, "q50"), (0.9, "q90")):
-                v = getattr(r, col)
-                if v is None or (isinstance(v, float) and np.isnan(v)):
-                    continue  # point-only baselines publish no interval, never a made-up one
-                values.append(ForecastValue(organisation_id=organisation_id, forecast_run_id=run.entity_id,
-                                            series_id=uuid.UUID(str(r.series_key)), target_date=r.target_date.date(),
-                                            quantile=q, value_normalised_scale=float(v)))
-        db.add_all(values)
-        run.validity = ForecastValidityStatus.VALID if values else ForecastValidityStatus.FAILED
-        run.block_reason = None if values else "promoted model has no forecast values for the next origin"
-        run.information_cutoff_at = run_started
-        run.completed_at = now
-        changed[code] = {"from_run": previous, "to_run": summary["run_id"]}
-
-    from app.core.audit import record_audit
-
-    record_audit(db, organisation_id=organisation_id, actor_user_id=None, action_code="model.promote_run",
-                 target_entity_type="training_run", target_entity_id=None, decision=AuditDecision.ALLOWED,
-                 after_state={"run_id": summary["run_id"], "by": promoted_by, "reason": reason, "changes": changed})
-    db.flush()
+    try:
+        for version in existing:
+            if version.candidate_code in summary["trained"]:
+                changed[version.candidate_code] = publish(db, organisation_id, version.entity_id, promoted_by, reason)
+    except ValueError as error:
+        raise PromotionError(str(error)) from error
     return changed
-
 
 def clear_run_dir(run_dir: Path) -> None:
     shutil.rmtree(run_dir, ignore_errors=True)

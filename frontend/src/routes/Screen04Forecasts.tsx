@@ -10,10 +10,10 @@ import { forecasts, registry, series as seriesApi } from '../api/endpoints'
 import type { ForecastRunOut, ForecastValueOut, ModelEvaluationOut, ModelVersionOut, SeriesOut } from '../types/api'
 
 function RequestForecastPanel({ modelVersions }: { modelVersions: ModelVersionOut[] }) {
-  const [selected, setSelected] = useState(modelVersions[0] ? `${modelVersions[0].candidate_code}:${modelVersions[0].track}` : '')
-  const { run, loading, error, lastResult } = useApiMutation((u, candidate_code: string, track: string) => forecasts.request(u, { candidate_code, track }))
+  const [selected, setSelected] = useState(modelVersions[0]?.entity_id ?? '')
+  const { run, loading, error, lastResult } = useApiMutation((u, candidate_code: string, track: string, model_version_id: string) => forecasts.request(u, { candidate_code, track, model_version_id }))
 
-  const [candidateCode, track] = selected.split(':')
+  const selectedVersion = modelVersions.find((version) => version.entity_id === selected)
 
   return (
     <Card>
@@ -29,13 +29,13 @@ function RequestForecastPanel({ modelVersions }: { modelVersions: ModelVersionOu
             className="rounded border border-outline-variant bg-surface text-on-surface font-mono text-mono-sm py-gutter-xs px-gutter-sm"
           >
             {modelVersions.map((mv) => (
-              <option key={mv.entity_id} value={`${mv.candidate_code}:${mv.track}`}>
-                {mv.display_name} · track {mv.track}
+              <option key={mv.entity_id} value={mv.entity_id}>
+                {mv.display_name} · track {mv.track} · version {mv.entity_id.slice(0, 8)}
               </option>
             ))}
           </select>
         </div>
-        <Button onClick={() => run(candidateCode, track)} disabled={loading || !candidateCode}>
+        <Button onClick={() => selectedVersion && run(selectedVersion.candidate_code, selectedVersion.track, selectedVersion.entity_id)} disabled={loading || !selectedVersion}>
           {loading ? 'Requesting…' : 'Request forecast'}
         </Button>
       </div>

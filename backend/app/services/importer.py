@@ -274,6 +274,7 @@ def attempt_bulk_ingest(
         select(ImportBatch).where(ImportBatch.organisation_id == organisation_id, ImportBatch.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
 
+    completed_before = existing is not None and existing.status == ImportProcessingStatus.COMPLETED
     started_at = datetime.now(timezone.utc)
     batch = existing or ImportBatch(
         organisation_id=organisation_id, source_file_id=source_file.entity_id,
@@ -327,6 +328,16 @@ def attempt_bulk_ingest(
     # max_rows may lower the cap (e.g. to fit a laptop) but never raise it past the W0 envelope.
     row_cap = max(1, min(max_rows, W0_MAX_ROWS))
     rows_to_process = min(total, row_cap)
+    if completed_before:
+        processed = int(existing.accepted_rows or 0) + int(existing.duplicate_rows or 0) + int(existing.rejected_rows or 0)
+        # Replaying a completed bounded import must retain its original accepted counts.
+        # A deliberately larger bound may still extend the same genuine source import.
+        if processed >= rows_to_process:
+            batch.status = ImportProcessingStatus.COMPLETED
+            con.close()
+            return ImportOutcome(batch_id=batch.entity_id, status=batch.status, quality_status=batch.quality_status,
+                total_rows=batch.total_source_rows, accepted_rows=batch.accepted_rows, rejected_rows=batch.rejected_rows,
+                duplicate_rows=batch.duplicate_rows, failure_reason=batch.failure_reason)
     bounded_note = None
     if total > row_cap:
         reason = (
@@ -378,6 +389,7 @@ def attempt_bulk_ingest(
     batch.failure_reason = bounded_note
     batch.finished_at = datetime.now(timezone.utc)
     db.flush()
+    con.close()
     return ImportOutcome(
         batch_id=batch.entity_id, status=batch.status, quality_status=batch.quality_status,
         total_rows=total, accepted_rows=accepted, rejected_rows=rejected, duplicate_rows=duplicate,

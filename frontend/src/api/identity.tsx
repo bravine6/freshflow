@@ -4,7 +4,9 @@
 // scripts/seed_dev_identity.py (see backend/app/core/security.py's module docstring).
 // This context holds which of the five REAL seeded demo identities the browser is acting
 // as, and is the one and only source of that header -- never hardcode a role elsewhere.
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+
+export const STAGING_AUTH = import.meta.env.VITE_FRESHFLOW_STAGING === 'true'
 
 export interface DemoIdentity {
   externalSubject: string
@@ -43,8 +45,19 @@ function loadInitial(): DemoIdentity {
 
 export function IdentityProvider({ children }: { children: ReactNode }) {
   const [identity, setIdentityState] = useState<DemoIdentity>(loadInitial)
+  const [sessionReady, setSessionReady] = useState(!STAGING_AUTH)
+  const [sessionError, setSessionError] = useState('')
+  useEffect(() => {
+    if (!STAGING_AUTH) return
+    fetch('/api/session', { credentials: 'same-origin' }).then(async (response) => {
+      if (!response.ok) throw new Error('Access has not been provisioned for this staging account.')
+      setIdentityState(await response.json())
+      setSessionReady(true)
+    }).catch((error: Error) => setSessionError(error.message))
+  }, [])
 
   const setIdentity = (subject: string) => {
+    if (STAGING_AUTH) return
     const found = DEMO_IDENTITIES.find((d) => d.externalSubject === subject)
     if (!found) return
     setIdentityState(found)
@@ -56,6 +69,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
   }
 
   const value = useMemo(() => ({ identity, setIdentity }), [identity])
+  if (!sessionReady) return <p>{sessionError || 'Checking staging access…'}</p>
   return <IdentityContext.Provider value={value}>{children}</IdentityContext.Provider>
 }
 

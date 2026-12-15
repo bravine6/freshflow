@@ -14,6 +14,14 @@ See `docs/OPERATING_INSTRUCTIONS.md` for what that means screen by screen.
 
 ## Quick start
 
+For **localhost staging on Windows**, use the existing virtual environment and follow
+[the localhost runbook](docs/RUNBOOK.md). After backup: run
+`scripts/local_staging.py setup`, `migrate`, `build`, `check`, then `serve` with
+`.venv\Scripts\python.exe`. Open **http://localhost:8000**. Staging uses an individual
+login and a separate import worker; no external hosting is required. R1 remains blocked.
+
+The development commands below retain the disclosed demo identity selector.
+
 ```bash
 sudo -u postgres bash scripts/bootstrap_db.sh   # idempotent
 .venv/bin/pip install --break-system-packages -r requirements.lock.txt

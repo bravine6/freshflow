@@ -1,65 +1,92 @@
-"""Shared pytest fixtures for the backend API test suite.
-
-Scope and a disclosed limitation: these tests run the FastAPI app with
-Starlette's TestClient directly against the real development PostgreSQL
-database (the same one scripts/run_import.py, scripts/run_training.py and
-scripts/seed_dev_identity.py have already populated) -- there is no separate,
-ephemeral test database or transactional rollback-per-test harness in this
-environment. That is a genuine gap against NFR-level "isolated test
-environment" good practice, not a hidden one: it is written here explicitly
-rather than silently assumed. Because of it, every test below is written to
-be safe to run against real, already-seeded state and to be safe to re-run:
-either pure reads, or mutations that are themselves idempotent (the same
-disclosed-sample trigger, bulk-import trigger, registry-assess and
-forecast-request operations already proven idempotent in ml/tests and via
-scripts/run_import.py / scripts/run_training.py). No test deletes or mutates
-pre-existing rows it does not itself own, and none of them assert on exact
-row *counts* in a way a prior run could invalidate -- only on real, stable
-facts (status codes, RBAC outcomes, honest failure reasons, schema shape).
+"""API tests require an explicit disposable database and roll back every test.
+The working application's database is never selected implicitly.
 """
-
 from __future__ import annotations
-
+import os
 import sys
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
-for p in (str(BACKEND_DIR), str(REPO_ROOT)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+for path in (str(BACKEND_DIR), str(REPO_ROOT)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
 import pytest
+from sqlalchemy.engine import make_url
+
+TEST_URL = os.environ.get("FRESHFLOW_TEST_DATABASE_URL")
+if TEST_URL:
+    if "_test" not in (make_url(TEST_URL).database or ""):
+        raise RuntimeError("test database name must contain '_test'; working database access refused")
+    os.environ["DATABASE_URL"] = TEST_URL
+
 from fastapi.testclient import TestClient
-
+from sqlalchemy.orm import Session
+from app.core.db import engine, get_db, set_tenant_scope
 from app.main import app
-
-DS_HEADERS = {"X-Demo-User": "datascientist@freshflow.local"}
-ADMIN_HEADERS = {"X-Demo-User": "admin@freshflow.local"}
-BUYER_HEADERS = {"X-Demo-User": "buyer@freshflow.local"}
-UNKNOWN_HEADERS = {"X-Demo-User": "nobody-at-all@freshflow.local"}
+from app.services.importer import ingest_disclosed_sample_fixture
+from app.api.routers import sources
+from scripts import seed_dev_identity
 
 
-@pytest.fixture(scope="session")
-def client() -> TestClient:
-    return TestClient(app)
+@pytest.fixture
+def client(tmp_path, monkeypatch, request):
+    if not TEST_URL:
+        pytest.fail("Set FRESHFLOW_TEST_DATABASE_URL to a migrated disposable '_test' database")
+    with engine.connect() as connection:
+        transaction = connection.begin()
+
+        def new_session():
+            return Session(bind=connection, join_transaction_mode="create_savepoint", autoflush=False)
+
+        monkeypatch.setattr(seed_dev_identity, "SessionLocal", new_session)
+        monkeypatch.setattr(seed_dev_identity, "MANIFEST_PATH", tmp_path / "test_identity.json")
+        monkeypatch.setattr(sources, "SessionLocal", new_session)
+        if hasattr(request.node.module, "SessionLocal"):
+            monkeypatch.setattr(request.node.module, "SessionLocal", new_session)
+        seed_dev_identity.main()
+        org_id = seed_dev_identity.load_or_create_org_id()
+        with new_session() as db:
+            set_tenant_scope(db, str(org_id))
+            ingest_disclosed_sample_fixture(db, org_id)
+            db.commit()
+
+        def scoped_db():
+            with new_session() as db:
+                try:
+                    yield db
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
+
+        app.dependency_overrides[get_db] = scoped_db
+        try:
+            with TestClient(app, base_url="http://localhost", backend_options={"use_uvloop": sys.platform != "win32"}) as test_client:
+                test_client.qa_session_factory = new_session
+                test_client.qa_org_id = org_id
+                yield test_client
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+            transaction.rollback()
 
 
-@pytest.fixture(scope="session")
-def ds_headers() -> dict[str, str]:
-    return DS_HEADERS
+@pytest.fixture
+def ds_headers():
+    return {"X-Demo-User": "datascientist@freshflow.local"}
 
 
-@pytest.fixture(scope="session")
-def admin_headers() -> dict[str, str]:
-    return ADMIN_HEADERS
+@pytest.fixture
+def admin_headers():
+    return {"X-Demo-User": "admin@freshflow.local"}
 
 
-@pytest.fixture(scope="session")
-def buyer_headers() -> dict[str, str]:
-    return BUYER_HEADERS
+@pytest.fixture
+def buyer_headers():
+    return {"X-Demo-User": "buyer@freshflow.local"}
 
 
-@pytest.fixture(scope="session")
-def unknown_headers() -> dict[str, str]:
-    return UNKNOWN_HEADERS
+@pytest.fixture
+def unknown_headers():
+    return {"X-Demo-User": "nobody-at-all@freshflow.local"}

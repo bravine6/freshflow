@@ -1,13 +1,14 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { Icon } from './Icon'
-import { DEMO_IDENTITIES, useIdentity } from '../api/identity'
+import { DEMO_IDENTITIES, STAGING_AUTH, useIdentity } from '../api/identity'
 import { PHASES, findPhaseForPath, findScreenForPath } from './navConfig'
 import { platform } from '../api/endpoints'
 import type { ReleaseStatusOut } from '../types/api'
 
 function IdentitySwitcher() {
   const { identity, setIdentity } = useIdentity()
+  if (STAGING_AUTH) return <span>Signed in as: {identity.displayName} ({identity.roleHint})</span>
   return (
     <div className="flex items-center gap-gutter-xs">
       <span className="font-label text-label-sm text-on-surface-variant">Acting as:</span>

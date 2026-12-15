@@ -12,8 +12,8 @@ For each prefixed series:
     moved to the bulk series; a row whose bulk copy has a DIFFERENT value stops the
     repair for that series (nothing is changed; investigate first);
   - otherwise the series is simply relabelled to the bulk form.
-Forecast values that pointed at a removed series are removed with it (they belonged to
-runs that never trained on it). Back up first (see docs/RUNBOOK.md).
+Linked forecast values or availability records block an automatic merge: they require
+a lineage-preserving migration, not deletion. Back up first (see docs/RUNBOOK.md).
 """
 from __future__ import annotations
 
@@ -37,24 +37,27 @@ def main() -> None:
     q = lambda sql, **p: db.execute(text(sql), p)  # noqa: E731
     actions = []
     try:
-        prefixed = q("SELECT entity_id, encoded_store_ref, encoded_product_ref FROM series "
+        prefixed = q("SELECT entity_id, encoded_store_ref, encoded_product_ref, source_dataset_id FROM series "
                      "WHERE encoded_store_ref LIKE 'store%' OR encoded_product_ref LIKE 'product%'").all()
         if not prefixed:
             print("No prefixed series: nothing to repair.")
             return
-        for sid, store, product in prefixed:
+        for sid, store, product, dataset in prefixed:
             s, p = store.removeprefix("store"), product.removeprefix("product")
-            twin = q("SELECT entity_id FROM series WHERE encoded_store_ref = :s AND encoded_product_ref = :p", s=s, p=p).scalar()
+            twin = q("SELECT entity_id FROM series WHERE encoded_store_ref = :s AND encoded_product_ref = :p AND source_dataset_id=:dataset", s=s, p=p, dataset=dataset).scalar()
             if twin is None:
                 q("UPDATE series SET encoded_store_ref = :s, encoded_product_ref = :p WHERE entity_id = :id", s=s, p=p, id=sid)
                 actions.append(f"relabel {store}/{product} -> {s}/{p}")
+                continue
+            if q("SELECT count(*) FROM forecast_value WHERE series_id=:sid", sid=sid).scalar() or q("SELECT count(*) FROM availability_observation WHERE series_id=:sid", sid=sid).scalar():
+                actions.append(f"STOPPED {store}/{product}: linked forecasts/availability need a lineage-preserving migration; nothing changed")
                 continue
             rows = q("SELECT a.entity_id, a.event_date, a.source_file_id, a.grain, a.sale_amount_source_scale AS v, "
                      "b.entity_id AS twin_row, b.sale_amount_source_scale AS tv FROM sales_observation a "
                      "LEFT JOIN sales_observation b ON b.series_id = :twin AND b.source_file_id = a.source_file_id "
                      "AND b.event_date = a.event_date AND b.grain = a.grain AND b.hour_index IS NOT DISTINCT FROM a.hour_index "
                      "WHERE a.series_id = :sid", twin=twin, sid=sid).all()
-            conflicts = [r for r in rows if r.twin_row is not None and abs(float(r.v) - float(r.tv)) > 5e-6]
+            conflicts = [r for r in rows if r.twin_row is not None and r.v != r.tv]
             if conflicts:
                 actions.append(f"STOPPED {store}/{product}: {len(conflicts)} row(s) differ from the bulk copy; nothing changed")
                 continue
@@ -64,7 +67,7 @@ def main() -> None:
                 q("DELETE FROM sales_observation WHERE entity_id = ANY(CAST(:ids AS uuid[]))", ids=[str(i) for i in dup])
             if move:
                 q("UPDATE sales_observation SET series_id = :twin WHERE entity_id = ANY(CAST(:ids AS uuid[]))", twin=twin, ids=[str(i) for i in move])
-            fv = q("DELETE FROM forecast_value WHERE series_id = :sid", sid=sid).rowcount
+            fv = 0  # linked forecasts are never deleted by this repair
             q("DELETE FROM series WHERE entity_id = :sid", sid=sid)
             actions.append(f"merge {store}/{product} into {s}/{p}: {len(dup)} identical duplicate row(s) removed, "
                            f"{len(move)} moved, {fv} forecast value(s) removed")

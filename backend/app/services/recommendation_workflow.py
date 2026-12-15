@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from datetime import datetime, timezone
 
@@ -104,15 +105,9 @@ def create_recommendation_version(db: Session, *, organisation_id: uuid.UUID, st
     rows. Always raises StructurallyBlockedError here: store_id is a real foreign key, and
     zero store rows exist for any organisation in this deployment."""
     require_r1_ready(db, organisation_id)
-    now = datetime.now(timezone.utc)  # pragma: no cover -- unreachable past require_r1_ready, see module docstring
-    version = RecommendationVersion(
-        organisation_id=organisation_id, store_id=store_id, forecast_run_id=None, policy_setting_id=None,
-        planning_revision=1, a0_delivery_date=None, a1_next_arrival_date=None,
-        review_status=RecommendationReviewStatus.AWAITING_REVIEW, block_reason=None, created_at=now,
-    )
-    db.add(version)
-    db.flush()
-    return version
+    # R0 does not have an approved physical-unit DB assembler. Even if the retailer
+    # gate is changed later, never persist a seemingly reviewable empty order.
+    raise ValueError("recommendation_assembler_pending: physical-unit, dated stock/supplier contracts require implementation and acceptance")
 
 
 def override_recommendation_line(
@@ -126,11 +121,13 @@ def override_recommendation_line(
     here: see create_recommendation_version."""
     require_r1_ready(db, organisation_id)
     validate_override_reason(reason_text)  # pragma: no cover -- unreachable past require_r1_ready
+    if not math.isfinite(overridden_quantity) or overridden_quantity < 0:
+        raise ValueError("override quantity must be finite and non-negative")
 
     prior_line = db.execute(
         select(RecommendationLine).where(
             RecommendationLine.organisation_id == organisation_id, RecommendationLine.entity_id == prior_line_id
-        )
+        ).with_for_update()
     ).scalars().first()
     if prior_line is None:
         raise WorkflowNotFoundError("recommendation_line", prior_line_id)
@@ -139,9 +136,11 @@ def override_recommendation_line(
         select(RecommendationVersion).where(
             RecommendationVersion.organisation_id == organisation_id,
             RecommendationVersion.entity_id == prior_line.recommendation_version_id,
-        )
+        ).with_for_update()
     ).scalars().first()
     assert prior_version is not None  # FK-guaranteed
+    if prior_version.review_status in {RecommendationReviewStatus.BLOCKED, RecommendationReviewStatus.STALE}:
+        raise ValueError("cannot override a blocked or stale version")
 
     now = datetime.now(timezone.utc)
     new_version = RecommendationVersion(
@@ -153,21 +152,30 @@ def override_recommendation_line(
     db.add(new_version)
     db.flush()
 
+    for line in db.execute(select(RecommendationLine).where(
+        RecommendationLine.organisation_id == organisation_id,
+        RecommendationLine.recommendation_version_id == prior_version.entity_id,
+    )).scalars():
+        fields = {column.name: getattr(line, column.name) for column in RecommendationLine.__table__.columns
+                  if column.name not in {"entity_id", "recommendation_version_id"}}
+        fields["suggested_quantity"] = overridden_quantity if line.entity_id == prior_line_id else line.suggested_quantity
+        db.add(RecommendationLine(**fields, recommendation_version_id=new_version.entity_id))
+
     db.add(Override(
         organisation_id=organisation_id, prior_line_id=prior_line_id, new_recommendation_version_id=new_version.entity_id,
         actor_user_id=actor_user_id, overridden_quantity=overridden_quantity, reason_text=reason_text, created_at=now,
     ))
 
-    if is_material_change(prior_line.suggested_quantity, overridden_quantity):
-        prior_approval = db.execute(
-            select(Approval).where(
-                Approval.organisation_id == organisation_id, Approval.recommendation_version_id == prior_version.entity_id,
-                Approval.invalidated_at.is_(None),
-            )
-        ).scalars().first()
-        if prior_approval is not None:
-            prior_approval.invalidated_at = now
-            prior_approval.invalidation_reason = f"superseded by override on line {prior_line_id} (FR-016/FR-017)"
+    prior_version.review_status = RecommendationReviewStatus.STALE
+    prior_approval = db.execute(
+        select(Approval).where(
+            Approval.organisation_id == organisation_id, Approval.recommendation_version_id == prior_version.entity_id,
+            Approval.invalidated_at.is_(None),
+        )
+    ).scalars().first()
+    if prior_approval is not None:
+        prior_approval.invalidated_at = now
+        prior_approval.invalidation_reason = f"superseded by override on line {prior_line_id} (FR-016/FR-017)"
     db.flush()
     return new_version
 
@@ -183,7 +191,7 @@ def decide_recommendation_version(
     version = db.execute(
         select(RecommendationVersion).where(
             RecommendationVersion.organisation_id == organisation_id, RecommendationVersion.entity_id == recommendation_version_id
-        )
+        ).with_for_update()
     ).scalars().first()
     if version is None:
         raise WorkflowNotFoundError("recommendation_version", recommendation_version_id)
@@ -215,16 +223,27 @@ def export_recommendation_version(
     version = db.execute(
         select(RecommendationVersion).where(
             RecommendationVersion.organisation_id == organisation_id, RecommendationVersion.entity_id == recommendation_version_id
-        )
+        ).with_for_update()
     ).scalars().first()
     if version is None:
         raise WorkflowNotFoundError("recommendation_version", recommendation_version_id)
     if not can_export(version.review_status):
         raise ValueError(f"recommendation_version {recommendation_version_id} is {version.review_status.value}, not approved")
+    approval = db.execute(select(Approval).where(
+        Approval.organisation_id == organisation_id, Approval.entity_id == approval_id,
+        Approval.recommendation_version_id == recommendation_version_id,
+        Approval.decision == ApprovalDecision.APPROVED, Approval.invalidated_at.is_(None),
+    ).with_for_update()).scalars().first()
+    if approval is None:
+        raise ValueError("export requires a live approval for this exact organisation and version")
 
     lines = db.execute(
-        select(RecommendationLine).where(RecommendationLine.recommendation_version_id == recommendation_version_id)
+        select(RecommendationLine).where(RecommendationLine.organisation_id == organisation_id,
+                                         RecommendationLine.recommendation_version_id == recommendation_version_id)
+        .order_by(RecommendationLine.entity_id)
     ).scalars().all()
+    if not lines or any(l.suggested_quantity is None or not math.isfinite(l.suggested_quantity) or l.suggested_quantity < 0 for l in lines):
+        raise ValueError("cannot export an empty or blocked basket")
     snapshot = [{"line_id": str(l.entity_id), "suggested_quantity": l.suggested_quantity} for l in lines]
     key = export_idempotency_key(recommendation_version_id, snapshot)
 
@@ -243,7 +262,7 @@ def export_recommendation_version(
     export_event = ExportEvent(
         organisation_id=organisation_id, recommendation_version_id=recommendation_version_id, approval_id=approval_id,
         superseded_by_export_id=None, retry_of_export_id=None, status=OrderExportStatus.EXPORTED,
-        idempotency_key=key, file_sha256=hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest(),
+        idempotency_key=key, file_sha256=hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest(),
         exported_at=now,
     )
     db.add(export_event)

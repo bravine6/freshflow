@@ -59,3 +59,15 @@ There are no changes to requirement IDs, data contracts or the database schema, 
 
 ## v0.9 — commit 90ab674 (Step 9: test and validate)
 - Validation scripts, the net order calculation, and the DF-12 and DF-13 fixes.
+# v0.10.1-rc1 — localhost release candidate (15 December 2026)
+
+Localhost-only staging startup, individual password access, same-origin frontend,
+durable import jobs/retry, isolated database tests, exact trained-model identities,
+reviewed publication/rollback, consistent backup/restore verification and Step 9
+quantity/data/evaluation fixes. Includes the preceding v0.10.0 work.
+
+Validation: 211 Python tests plus two interval-monitor regressions, 18 frontend tests,
+frontend build, 14 localhost/recovery checks and supervised startup/shutdown passed in
+isolated QA. Windows startup and the retailer pilot remain pending.
+No new forecasting-performance or retailer-benefit claim is made. See docs/RUNBOOK.md.
+

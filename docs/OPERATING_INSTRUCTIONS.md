@@ -246,3 +246,9 @@ falsely shown as completed."*
   to, cross-referenced to this document, and restated here in one place.
   No screen or endpoint claims a capability (a trained model, a stock
   count, a supplier term, a receipt) that does not actually exist behind it.
+# Current localhost staging
+
+The current localhost release uses individual password access, a same-origin build and
+a restartable import worker. See [RUNBOOK.md](RUNBOOK.md) for the supported staging
+startup and the exact unresolved retailer gates. The earlier development identity discussion
+applies to `FRESHFLOW_ENV=local`; staging ignores `X-Demo-User`.

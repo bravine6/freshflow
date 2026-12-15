@@ -8,6 +8,8 @@ lives in app/api/routers/receiving.py, gated the same way recommendations/export
 """
 from __future__ import annotations
 
+import math
+
 from app.models.enums import ReceivingStatus
 
 
@@ -16,7 +18,7 @@ def validate_receipt_quantities(delivered_quantity: float, accepted_quantity: fl
     originally ordered amount, and never allowed to silently drift from what was actually
     delivered."""
     for name, value in (("delivered_quantity", delivered_quantity), ("accepted_quantity", accepted_quantity), ("rejected_quantity", rejected_quantity)):
-        if value < 0:
+        if not math.isfinite(value) or value < 0:
             raise ValueError(f"{name} must be >= 0")
     total = round(accepted_quantity + rejected_quantity, 9)
     if round(total, 9) != round(delivered_quantity, 9):
@@ -30,15 +32,17 @@ def compute_waste_loss_value(quantity: float, cost_amount: float | None) -> floa
     """A waste event's cost is frequently unconfirmed. An unconfirmed cost leaves the
     loss value null -- it is never fabricated to 0, which would understate real loss, nor
     to some assumed average, which would overstate a specific one."""
-    if quantity < 0:
+    if not math.isfinite(quantity) or quantity < 0:
         raise ValueError("quantity must be >= 0")
     if cost_amount is None:
         return None
+    if not math.isfinite(cost_amount) or cost_amount < 0:
+        raise ValueError("cost_amount must be finite and non-negative")
     return quantity * cost_amount
 
 
 def validate_waste_event(quantity: float) -> None:
-    if quantity <= 0:
+    if not math.isfinite(quantity) or quantity <= 0:
         raise ValueError("a waste event must record a positive quantity")
 
 
@@ -50,10 +54,14 @@ def derive_receiving_status(
     one that the buyer has decided to stop waiting for look identical in the quantities
     so far) -- it only applies once that real human decision has actually been recorded
     (see IncomingOrderLine.closed_short_at)."""
-    if total_received_quantity < 0:
+    if not math.isfinite(total_received_quantity) or total_received_quantity < 0:
         raise ValueError("total_received_quantity must be >= 0")
     if confirmed_quantity is None:
         return ReceivingStatus.NOT_EXPECTED
+    if not math.isfinite(confirmed_quantity) or confirmed_quantity < 0:
+        raise ValueError("confirmed_quantity must be finite and non-negative")
+    if closed_short_at_is_set and total_received_quantity < confirmed_quantity:
+        return ReceivingStatus.CLOSED_SHORT
     if total_received_quantity <= 0:
         return ReceivingStatus.AWAITING_RECEIPT
     if total_received_quantity < confirmed_quantity:

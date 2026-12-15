@@ -22,7 +22,7 @@ def flat(per_day: float, days: int = 20, unit: str = "each", issued: date = D0) 
 
 def run(**kw):
     args = dict(lots=[], stock_unit="each", incoming=[], forecast=flat(10), as_of=D0, delivery_date=day(2),
-                coverage_end=day(5), new_lot_usable_days=None, pack_size=1, minimum_order_qty=None)
+                coverage_end=day(5), new_lot_usable_days=30, pack_size=1, minimum_order_qty=None)
     args.update(kw)
     return compute_order_requirement(**args)
 
@@ -46,10 +46,10 @@ def test_incoming_stock_is_counted_once():
     receipt = IncomingReceipt("PO-1", 20, day(2), day(30))
     r = run(incoming=[receipt])
     assert r.raw_quantity == 10 and r.incoming_counted == ("PO-1",)
-    # The same receipt listed twice by mistake is two receipts, not one counted twice
-    # silently: ids are reported so the duplicate is visible.
+    # Duplicate receipt identities must block instead of silently overwriting stock.
     r2 = run(incoming=[receipt, receipt])
-    assert r2.incoming_counted == ("PO-1", "PO-1")
+    assert r2.status == "blocked" and r2.ordered_quantity is None
+    assert any(x.startswith("duplicate_identity") for x in r2.reasons)
 
 
 def test_receipt_arriving_after_coverage_is_not_counted():
